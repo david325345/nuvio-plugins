@@ -23,8 +23,34 @@ async function test(name, fn) {
 (async () => {
   const requests = [];
   let limitMode = false;
+  // Fake Titulky.com flags API: marks by release name.
+  const flagCalls = [];
+  let flagsMode = 'ok'; // 'ok' | 'slow' | 'down'
+  const FLAGS = {
+    'Interstellar.2014.BluRay.1080p.x265.10bit.2Audio.MNHD-FRDS': '👑 🇨🇿',
+    'Arrow.S04E02.1080p.WEB.DL.H264.DUAL.DD.5.1.TSRG': '🇨🇿🇸🇰',
+    'Wasabi.2001.720p.BluRay.x264-PimpRG': '👑 🇨🇿',
+  };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
+    if (url.pathname === '/flags') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        const body = JSON.parse(raw);
+        flagCalls.push({ body, headers: req.headers });
+        const answer = () => {
+          if (flagsMode === 'down') { res.statusCode = 503; return res.end('{"error":"off"}'); }
+          if (flagsMode === 'limit') { res.statusCode = 429; res.setHeader('retry-after', '60'); return res.end('{"error":"rate limit"}'); }
+          const flags = {};
+          for (const n of body.names) if (FLAGS[n]) flags[n] = FLAGS[n];
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify({ flags, cached: Object.keys(flags).length, langs: ['cze', 'slk'] }));
+        };
+        if (flagsMode === 'slow') setTimeout(answer, 600); else answer();
+      });
+      return;
+    }
     requests.push(url);
     if (url.pathname === '/tvmaze/lookup/shows') {
       if (url.searchParams.get('imdb') === 'tt2193021') {
@@ -48,7 +74,7 @@ async function test(name, fn) {
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const hooks = { urls: { nzbgeek: `${base}/api`, althub: `${base}/api` }, tvmaze: `${base}/tvmaze` };
+  const hooks = { urls: { nzbgeek: `${base}/api`, althub: `${base}/api` }, tvmaze: `${base}/tvmaze`, titulky: `${base}/flags`, titulkyTimeout: 300 };
   const settings = { key_nzbgeek: 'GOODKEY' };
 
   await test('settings form lists the four indexers and preferences', async () => {
@@ -149,6 +175,111 @@ async function test(name, fn) {
     assert.equal(requests.filter((u) => u.searchParams.get('t') === 'movie').length, 1, 'no second search while blocked');
     assert.ok(requests.length - after <= 1);
     limitMode = false;
+  });
+
+  await test('Titulky.com marks are off by default: no request', async () => {
+    const rt = runtime({}, hooks);
+    flagCalls.length = 0;
+    const layout = await rt.call({}, 'onSettings', []);
+    const toggle = layout.find((f) => f.key === 'titulky_subs');
+    assert.equal(toggle.type, 'toggle');
+    assert.equal(toggle.defaultValue, false);
+    const streams = await rt.call(settings, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.equal(streams.length, 2);
+    assert.equal(flagCalls.length, 0);
+    assert.ok(streams.every((s) => !s.name.includes('📝')));
+  });
+
+  await test('Titulky.com: one request with raw names, mark in name + text in description, marked first', async () => {
+    const rt = runtime({}, hooks);
+    flagCalls.length = 0;
+    flagsMode = 'ok';
+    const on = { ...settings, titulky_subs: true };
+    const plain = await runtime({}, hooks).call(settings, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    const streams = await rt.call(on, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.equal(flagCalls.length, 1);
+    const body = flagCalls[0].body;
+    assert.equal(body.imdb, 'tt0816692');
+    assert.equal(body.season, null);
+    assert.equal(body.episode, null);
+    assert.deepEqual(body.names.slice().sort(), plain.map((s) => s.behaviorHints.filename).sort());
+    assert.equal(flagCalls[0].headers['x-api-key'], undefined, 'no key is sent');
+    const frds = streams.find((s) => /FRDS/.test(s.behaviorHints.filename));
+    assert.notEqual(plain[0].behaviorHints.filename, frds.behaviorHints.filename, 'FRDS is not first without the mark');
+    assert.equal(streams[0], frds, 'group match moves up');
+    assert.equal(frds.name, 'UD · NZBGeek\n1080p · 📝👑🇨🇿');
+    assert.match(frds.description, /\n📝 Titulky\.com: CZ subs · match release group \+ source\n/);
+    assert.ok(!/📝.*🇨🇿/.test(frds.description), 'no flags in the description line');
+    const other = streams.find((s) => !/FRDS/.test(s.behaviorHints.filename));
+    assert.ok(!other.name.includes('📝'));
+    assert.ok(rt.logs.some((l) => /Titulky 1\/2 \(\d+ ms\)/.test(l)), rt.logs.join('\n'));
+
+    // Same search again within 10 minutes: answer from memory.
+    const again = await rt.call(on, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.equal(flagCalls.length, 1);
+    assert.equal(again[0].name, frds.name);
+    assert.ok(rt.logs.some((l) => /Titulky 1\/2 \(cache\)/.test(l)));
+  });
+
+  await test('Titulky.com: series sends season/episode; source-only match', async () => {
+    const rt = runtime({}, hooks);
+    flagCalls.length = 0;
+    const streams = await rt.call({ ...settings, titulky_subs: true }, 'getStreams', ['1412', 'tv', 4, 2, { imdbId: 'tt2193021' }]);
+    assert.equal(flagCalls.length, 1);
+    assert.equal(flagCalls[0].body.imdb, 'tt2193021');
+    assert.equal(flagCalls[0].body.season, 4);
+    assert.equal(flagCalls[0].body.episode, 2);
+    const tsrg = streams.find((s) => /TSRG/.test(s.behaviorHints.filename));
+    assert.match(tsrg.name, /· 📝🇨🇿🇸🇰$/);
+    assert.match(tsrg.description, /📝 Titulky\.com: CZ\+SK subs · match source/);
+  });
+
+  await test('Titulky.com slow or down: streams without marks, no waiting for 2 minutes', async () => {
+    const storage = {};
+    const rt = runtime(storage, hooks);
+    flagCalls.length = 0;
+    flagsMode = 'slow';
+    const on = { ...settings, titulky_subs: true };
+    const t0 = Date.now();
+    const streams = await rt.call(on, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.ok(Date.now() - t0 < 2000);
+    assert.equal(streams.length, 2);
+    assert.ok(streams.every((s) => !s.name.includes('📝')));
+    assert.ok(rt.logs.some((l) => /Titulky ✕ timed out/.test(l)), rt.logs.join('\n'));
+    flagsMode = 'ok';
+    await rt.call(on, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.equal(flagCalls.length, 1, 'skipped while marked unavailable');
+    assert.ok(rt.logs.some((l) => /Titulky ✕ unavailable/.test(l)));
+  });
+
+  await test('verify checks the Titulky.com API when the option is on', async () => {
+    const rt = runtime({}, hooks);
+    flagsMode = 'ok';
+    const ok = await rt.call(settings, 'onVerify', [{ ...settings, titulky_subs: true }]);
+    assert.equal(ok.ok, true);
+    assert.match(ok.message, /Titulky\.com ✓/);
+    flagsMode = 'down';
+    const bad = await rt.call(settings, 'onVerify', [{ ...settings, titulky_subs: true }]);
+    assert.equal(bad.ok, false);
+    assert.match(bad.message, /Titulky\.com ✕ HTTP 503 \(the API is off\)/);
+    const off = await rt.call(settings, 'onVerify', [settings]);
+    assert.ok(!/Titulky/.test(off.message));
+    flagsMode = 'ok';
+  });
+
+  await test('Titulky.com rate limit (429): skipped for Retry-After seconds', async () => {
+    const storage = {};
+    const rt = runtime(storage, hooks);
+    flagCalls.length = 0;
+    flagsMode = 'limit';
+    const on = { ...settings, titulky_subs: true };
+    const t0 = Date.now();
+    const streams = await rt.call(on, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.equal(streams.length, 2);
+    assert.ok(rt.logs.some((l) => /Titulky ✕ HTTP 429 \(rate limit, retry in 60 s\)/.test(l)), rt.logs.join('\n'));
+    const down = JSON.parse(storage['titulky:down']);
+    assert.ok(down.exp - t0 >= 59000 && down.exp - t0 <= 62000, 'blocked for about 60 s');
+    flagsMode = 'ok';
   });
 
   server.close();

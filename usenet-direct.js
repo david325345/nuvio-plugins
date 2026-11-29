@@ -9,9 +9,14 @@
  * Plugin API (Nuvio): getStreams(tmdbId, mediaType, season, episode) and
  * onSettings(). Apple TV extensions used here: a fifth getStreams argument
  * with { imdbId }, onVerify(settings), localStorage and `nzbUrl` results.
+ *
+ * Optional: Czech/Slovak subtitle marks from the Titulky.com add-on. Its API
+ * gets the release names (no keys, nothing about you; up to 30 requests a
+ * minute per IP) and answers only from the subtitles it already has, so the
+ * list waits at most a second for it.
  */
 
-var VERSION = '1.2.0';
+var VERSION = '1.3.0';
 
 var TEST = (typeof globalThis.__usenetDirectTest === 'object' && globalThis.__usenetDirectTest) || {};
 
@@ -22,6 +27,12 @@ var INDEXERS = [
   { id: 'dognzb', name: 'DogNZB', url: 'https://api.dognzb.cr/api' }
 ];
 var TVMAZE = TEST.tvmaze || 'https://api.tvmaze.com';
+var TITULKY_FLAGS = TEST.titulky || 'https://stremio-titulky.freeddns.org/api/flags';
+var TITULKY_TIMEOUT = TEST.titulkyTimeout || 1000;
+var TITULKY_TTL = 10 * 60 * 1000;
+var TITULKY_DOWN_TTL = 2 * 60 * 1000;
+var TITULKY_MAX_NAMES = 300;
+var TITULKY_REMEMBER = 30;
 
 var HOUR = 3600 * 1000;
 var DAY = 24 * HOUR;
@@ -58,7 +69,8 @@ function onSettings() {
     { type: 'text', key: 'max_movie_gb', label: 'Max movie size (GB)', placeholder: 'no limit' },
     { type: 'text', key: 'max_episode_gb', label: 'Max episode size (GB)', placeholder: 'no limit' },
     { type: 'toggle', key: 'prefer_cz', label: 'Czech/Slovak audio and subtitles first', defaultValue: true },
-    { type: 'toggle', key: 'hide_cam', label: 'Hide CAM/TS', defaultValue: true }
+    { type: 'toggle', key: 'hide_cam', label: 'Hide CAM/TS', defaultValue: true },
+    { type: 'toggle', key: 'titulky_subs', label: 'CZ/SK subtitles from Titulky.com', defaultValue: false }
   ];
 }
 
@@ -97,7 +109,8 @@ function readSettings(raw) {
     maxMovieGb: number('max_movie_gb'),
     maxEpisodeGb: number('max_episode_gb'),
     preferCz: bool('prefer_cz', true),
-    hideCam: bool('hide_cam', true)
+    hideCam: bool('hide_cam', true),
+    titulkySubs: bool('titulky_subs', false)
   };
 }
 
@@ -649,7 +662,7 @@ function enrich(item) {
   if (hints.skAudio) add(audio, 'sk', '🇸🇰');
   var czAudio = has(audio, 'cs') || has(audio, 'sk');
   var czSubs = has(subs, 'cs') || has(subs, 'sk');
-  return { item: item, rel: rel, audio: audio, subs: subs, czScore: czAudio ? 2 : czSubs ? 1 : 0, czAudio: czAudio, czSubs: czSubs };
+  return { item: item, rel: rel, audio: audio, subs: subs, czScore: czAudio ? 3 : czSubs ? 2 : 0, czAudio: czAudio, czSubs: czSubs };
 }
 
 function compare(a, b, preferCz) {
@@ -679,6 +692,8 @@ function describe(e, now) {
   var langLine = [sound ? '🔊 ' + sound : null, e.subs.length ? '💬 ' + flags(e.subs) : null].filter(Boolean).join('   ');
   if (langLine) lines.push(langLine);
   if (e.czAudio || e.czSubs) lines.push(e.czAudio ? '🇨🇿 CZ/SK audio' : '🇨🇿 CZ/SK subtitles');
+  // Text, not flags: AIOStreams reads flags in the description as audio languages.
+  if (e.tsubs) lines.push('📝 Titulky.com: ' + titulkyLanguages(e.tsubs) + ' subs · ' + (e.tGroup ? 'match release group + source' : 'match source'));
   var age = formatAge(item.pubDate, now);
   lines.push(['💾 ' + formatSize(item.size), age ? '📅 ' + age : null, item.grabs ? '⬇ ' + item.grabs : null].filter(Boolean).join('   '));
   return lines.join('\n');
@@ -701,7 +716,9 @@ function selectEntries(items, req, settings) {
 
 function toStream(e, now) {
   var res = RES_LABEL[e.rel.resolution];
-  var name = ['UD · ' + e.indexer.name, [res, e.czAudio ? '🇨🇿' : null].filter(Boolean).join(' ')].filter(Boolean).join('\n');
+  var second = [res, e.czAudio ? '🇨🇿' : null].filter(Boolean).join(' ');
+  if (e.tsubs) second = (second ? second + ' · ' : '') + '📝' + e.tsubs.replace(/\s+/g, '');
+  var name = ['UD · ' + e.indexer.name, second].filter(Boolean).join('\n');
   return {
     name: name,
     description: '🔎 ' + e.indexer.name + '\n' + describe(e, now),
@@ -715,6 +732,112 @@ function toStream(e, now) {
       filename: e.item.title
     }
   };
+}
+
+// ---------------------------------------------------------------- Titulky.com
+
+// CZ/SK subtitle marks from the Titulky.com add-on: release name → '👑 🇨🇿'
+// (subtitles for the same release group and source), '🇨🇿🇸🇰' (same source)
+// or nothing. The add-on answers only from subtitles it already has.
+function titulkyRequest(body, timeoutMs) {
+  var controller = new AbortController();
+  var timer = setTimeout(function () { controller.abort(); }, timeoutMs);
+  return fetch(TITULKY_FLAGS, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(body),
+    signal: controller.signal
+  }).then(function (res) {
+    if (!res.ok) {
+      clearTimeout(timer);
+      var retry = res.status === 429 ? parseInt(res.headers.get('retry-after'), 10) : NaN;
+      var err = new Error('HTTP ' + res.status + (res.status === 429 ? ' (rate limit' + (retry > 0 ? ', retry in ' + retry + ' s' : '') + ')'
+        : res.status === 401 ? ' (wrong API key)' : res.status === 503 ? ' (the API is off)' : ''));
+      if (retry > 0) err.retryAfter = retry;
+      throw err;
+    }
+    return res.json().then(function (data) {
+      clearTimeout(timer);
+      return data && data.flags && typeof data.flags === 'object' ? data.flags : {};
+    });
+  }, function (e) {
+    clearTimeout(timer);
+    throw new Error(e && e.name === 'AbortError' ? 'timed out' : String((e && e.message) || e));
+  });
+}
+
+function hashText(text) {
+  var h = 5381;
+  for (var i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}
+
+// The last few answers live in one localStorage entry, so they can't pile up.
+function titulkyRecent() {
+  var recent = cacheGet('titulky:recent');
+  return recent && typeof recent === 'object' ? recent : {};
+}
+
+function rememberTitulky(key, flags) {
+  var recent = titulkyRecent();
+  var now = Date.now();
+  recent[key] = { at: now, flags: flags };
+  var keys = Object.keys(recent)
+    .filter(function (k) { return now - recent[k].at < TITULKY_TTL; })
+    .sort(function (a, b) { return recent[b].at - recent[a].at; })
+    .slice(0, TITULKY_REMEMBER);
+  var kept = {};
+  keys.forEach(function (k) { kept[k] = recent[k]; });
+  cacheSet('titulky:recent', kept, TITULKY_TTL);
+}
+
+async function titulkyFlags(req, names) {
+  if (!names.length) return { flags: {} };
+  if (cacheGet('titulky:down')) return { flags: {}, error: 'unavailable, retry in a few minutes' };
+  var key = req.imdb + ':' + (req.season || '') + ':' + (req.episode || '') + ':' + hashText(names.join('\n'));
+  var hit = titulkyRecent()[key];
+  if (hit && Date.now() - hit.at < TITULKY_TTL) return { flags: hit.flags, cached: true };
+  try {
+    var flags = await titulkyRequest({ imdb: req.imdb, season: req.season, episode: req.episode, names: names }, TITULKY_TIMEOUT);
+    rememberTitulky(key, flags);
+    return { flags: flags };
+  } catch (e) {
+    // Offline, slow or over the rate limit: no marks for a while instead of a
+    // one-second wait on every search (429 → as long as Retry-After says).
+    cacheSet('titulky:down', true, e.retryAfter ? Math.min(e.retryAfter, 600) * 1000 : TITULKY_DOWN_TTL);
+    return { flags: {}, error: e.message };
+  }
+}
+
+function titulkyLanguages(mark) {
+  var langs = [];
+  if (mark.indexOf('🇨🇿') >= 0) langs.push('CZ');
+  if (mark.indexOf('🇸🇰') >= 0) langs.push('SK');
+  return langs.length ? langs.join('+') : 'CZ/SK';
+}
+
+// Marks the entries and lifts them in the Czech/Slovak order: audio first, then
+// subtitles in the release or for the same group, then for the same source.
+async function addTitulkyMarks(entries, req) {
+  var names = [];
+  var seen = {};
+  entries.forEach(function (e) {
+    var n = e.item.title;
+    if (n && !seen[n] && names.length < TITULKY_MAX_NAMES) { seen[n] = true; names.push(n); }
+  });
+  var started = Date.now();
+  var result = await titulkyFlags(req, names);
+  var marked = 0;
+  entries.forEach(function (e) {
+    var mark = result.flags[e.item.title];
+    if (typeof mark !== 'string' || !mark.trim()) return;
+    e.tsubs = mark.trim();
+    e.tGroup = e.tsubs.indexOf('👑') >= 0;
+    e.czScore = Math.max(e.czScore, e.tGroup ? 2 : 1);
+    marked++;
+  });
+  return 'Titulky ' + (result.error ? '✕ ' + result.error
+    : marked + '/' + names.length + (result.cached ? ' (cache)' : ' (' + (Date.now() - started) + ' ms)'));
 }
 
 // ---------------------------------------------------------------- entry points
@@ -780,10 +903,16 @@ async function getStreams(tmdbId, mediaType, season, episode, context) {
   });
   all.sort(function (a, b) { return compare(a, b, settings.preferCz); });
 
+  var titulkyNote = '';
+  if (settings.titulkySubs && all.length) {
+    titulkyNote = ' · ' + await addTitulkyMarks(all, req);
+    all.sort(function (a, b) { return compare(a, b, settings.preferCz); });
+  }
+
   console.log('Usenet Direct ' + (req.type === 'movie' ? imdb : imdb + ' S' + req.season + 'E' + req.episode)
     + ' → ' + all.length + ' · ' + groups.map(function (g) {
       return g.indexer.name + ' ' + (g.error ? '✕ ' + g.error : g.items.length + (g.via ? ' [' + g.via + ']' : ''));
-    }).join(', ') + ' · ' + (Date.now() - started) + ' ms');
+    }).join(', ') + titulkyNote + ' · ' + (Date.now() - started) + ' ms');
 
   return all.map(function (e) { return toStream(e, now); });
 }
@@ -803,6 +932,15 @@ async function onVerify(rawSettings) {
       return { ok: false, text: indexer.name + ' ✕ ' + message };
     }
   }));
+  if (settings.titulkySubs) {
+    try {
+      await titulkyRequest({ imdb: 'tt0281364', season: null, episode: null, names: ['Wasabi.2001.720p.BluRay.x264-PimpRG'] }, 8000);
+      localStorage.removeItem('titulky:down');
+      results.push({ ok: true, text: 'Titulky.com ✓' });
+    } catch (e) {
+      results.push({ ok: false, text: 'Titulky.com ✕ ' + e.message });
+    }
+  }
   return {
     ok: results.every(function (r) { return r.ok; }),
     message: results.map(function (r) { return r.text; }).join(' · ')

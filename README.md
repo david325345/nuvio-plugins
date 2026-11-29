@@ -38,7 +38,8 @@ indexer keys never leave it except to the indexer itself.
 | **Results as they come** | With more than one indexer, each indexer's streams show as soon as it answers; the sorted list replaces them when all are done. |
 | **Limits** | When an indexer reports its daily limit, it is skipped until midnight UTC. |
 | **Filtering and order** | No passworded releases, only the requested movie/episode, max resolution, size, CAM/TS; Czech/Slovak audio and subtitles first, then resolution, source and size. |
-| **Settings** | Keys, custom indexer, resolution, results per indexer, size limits, CZ/SK, CAM. **Verify** checks the keys (`t=caps`). |
+| **CZ/SK subtitles from Titulky.com** | Optional (off by default). After the search, one request to the [Titulky.com add-on](https://stremio-titulky.freeddns.org) with the IMDb id, season/episode and the release names (no keys, nothing about you). It answers only from subtitles it already has: `👑 🇨🇿` = subtitles for the same release group and source, `🇨🇿🇸🇰` = for the same source. The mark goes after the resolution (`1080p · 📝👑🇨🇿`) with a text line in the description, and marked releases move up in the CZ/SK order. The list waits at most 1 s; answers are kept for 10 minutes. The API allows 30 requests a minute per IP: over the limit (`429`) the marks pause for `Retry-After`, and if the add-on is down they pause for 2 minutes. |
+| **Settings** | Keys, custom indexer, resolution, results per indexer, size limits, CZ/SK, CAM, Titulky.com. **Verify** checks the keys (`t=caps`) and, when it is on, the Titulky.com API. |
 
 The plugin runs on Apple TV only (`supportedPlatforms: ["tvos"]`); Nuvio on
 Android doesn't offer it because it can't play `nzbUrl` streams.
