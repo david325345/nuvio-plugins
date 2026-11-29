@@ -693,7 +693,7 @@ function describe(e, now) {
   if (langLine) lines.push(langLine);
   if (e.czAudio || e.czSubs) lines.push(e.czAudio ? '🇨🇿 CZ/SK audio' : '🇨🇿 CZ/SK subtitles');
   // Text, not flags: AIOStreams reads flags in the description as audio languages.
-  if (e.tsubs) lines.push('📝 Titulky.com: ' + titulkyLanguages(e.tsubs) + ' subs · ' + (e.tGroup ? 'match release group + source' : 'match source'));
+  if (e.tsubs) lines.push('Titulky.com: ' + titulkyLanguages(e.tsubs) + ' subs · ' + (e.tGroup ? 'match release group + source' : 'match source'));
   var age = formatAge(item.pubDate, now);
   lines.push(['💾 ' + formatSize(item.size), age ? '📅 ' + age : null, item.grabs ? '⬇ ' + item.grabs : null].filter(Boolean).join('   '));
   return lines.join('\n');
@@ -717,7 +717,7 @@ function selectEntries(items, req, settings) {
 function toStream(e, now) {
   var res = RES_LABEL[e.rel.resolution];
   var second = [res, e.czAudio ? '🇨🇿' : null].filter(Boolean).join(' ');
-  if (e.tsubs) second = (second ? second + ' · ' : '') + '📝' + e.tsubs.replace(/\s+/g, '');
+  if (e.tsubs) second = (second ? second + ' · ' : '') + e.tsubs.replace(/\s+/g, '');
   var name = ['UD · ' + e.indexer.name, second].filter(Boolean).join('\n');
   return {
     name: name,

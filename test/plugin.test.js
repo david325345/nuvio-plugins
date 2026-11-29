@@ -187,7 +187,7 @@ async function test(name, fn) {
     const streams = await rt.call(settings, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
     assert.equal(streams.length, 2);
     assert.equal(flagCalls.length, 0);
-    assert.ok(streams.every((s) => !s.name.includes('📝')));
+    assert.ok(streams.every((s) => !s.name.split('\n')[1].includes('·')), 'no mark after the resolution');
   });
 
   await test('Titulky.com: one request with raw names, mark in name + text in description, marked first', async () => {
@@ -207,11 +207,11 @@ async function test(name, fn) {
     const frds = streams.find((s) => /FRDS/.test(s.behaviorHints.filename));
     assert.notEqual(plain[0].behaviorHints.filename, frds.behaviorHints.filename, 'FRDS is not first without the mark');
     assert.equal(streams[0], frds, 'group match moves up');
-    assert.equal(frds.name, 'UD · NZBGeek\n1080p · 📝👑🇨🇿');
-    assert.match(frds.description, /\n📝 Titulky\.com: CZ subs · match release group \+ source\n/);
-    assert.ok(!/📝.*🇨🇿/.test(frds.description), 'no flags in the description line');
+    assert.equal(frds.name, 'UD · NZBGeek\n1080p · 👑🇨🇿');
+    assert.match(frds.description, /\nTitulky\.com: CZ subs · match release group \+ source\n/);
+    assert.ok(!/Titulky\.com:.*🇨🇿/.test(frds.description), 'no flags in the description line');
     const other = streams.find((s) => !/FRDS/.test(s.behaviorHints.filename));
-    assert.ok(!other.name.includes('📝'));
+    assert.equal(other.name.split('\n')[1], '1080p');
     assert.ok(rt.logs.some((l) => /Titulky 1\/2 \(\d+ ms\)/.test(l)), rt.logs.join('\n'));
 
     // Same search again within 10 minutes: answer from memory.
@@ -230,8 +230,8 @@ async function test(name, fn) {
     assert.equal(flagCalls[0].body.season, 4);
     assert.equal(flagCalls[0].body.episode, 2);
     const tsrg = streams.find((s) => /TSRG/.test(s.behaviorHints.filename));
-    assert.match(tsrg.name, /· 📝🇨🇿🇸🇰$/);
-    assert.match(tsrg.description, /📝 Titulky\.com: CZ\+SK subs · match source/);
+    assert.match(tsrg.name, /\n1080p · 🇨🇿🇸🇰$/);
+    assert.match(tsrg.description, /\nTitulky\.com: CZ\+SK subs · match source/);
   });
 
   await test('Titulky.com slow or down: streams without marks, no waiting for 2 minutes', async () => {
@@ -244,7 +244,7 @@ async function test(name, fn) {
     const streams = await rt.call(on, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
     assert.ok(Date.now() - t0 < 2000);
     assert.equal(streams.length, 2);
-    assert.ok(streams.every((s) => !s.name.includes('📝')));
+    assert.ok(streams.every((s) => !s.name.split('\n')[1].includes('·')), 'no mark after the resolution');
     assert.ok(rt.logs.some((l) => /Titulky ✕ timed out/.test(l)), rt.logs.join('\n'));
     flagsMode = 'ok';
     await rt.call(on, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
