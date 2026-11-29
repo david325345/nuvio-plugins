@@ -23,6 +23,8 @@ async function test(name, fn) {
 (async () => {
   const requests = [];
   let limitMode = false;
+  const slugRequests = [];
+  let slugFull = false;
   // Fake Titulky.com flags API: marks by release name.
   const flagCalls = [];
   let flagsMode = 'ok'; // 'ok' | 'slow' | 'down'
@@ -59,6 +61,17 @@ async function test(name, fn) {
       }
       res.statusCode = 404;
       return res.end('null');
+    }
+    // Second indexer for priority tests: "DrunkenSlug" (custom) with account limits, and one that finds nothing.
+    if (url.pathname === '/slug/api' || url.pathname === '/empty/api') {
+      res.setHeader('content-type', 'application/xml');
+      const t = url.searchParams.get('t');
+      if (t === 'caps') return res.end(fixture('caps.xml'));
+      if (url.pathname === '/empty/api') return res.end(fixture('empty.xml'));
+      slugRequests.push(url);
+      const limits = `<newznab:apilimits apicurrent="${slugFull ? 25 : 3}" apimax="25" grabcurrent="0" grabmax="10"/>`;
+      const body = t === 'movie' && url.searchParams.get('imdbid') === '0816692' ? fixture('movie-interstellar.xml') : fixture('empty.xml');
+      return res.end(body.replace('<channel>', '<channel>' + limits));
     }
     if (url.pathname !== '/api') { res.statusCode = 404; return res.end(); }
     res.setHeader('content-type', 'application/xml');
@@ -283,6 +296,89 @@ async function test(name, fn) {
     const down = JSON.parse(storage['titulky:down']);
     assert.ok(down.exp - t0 >= 59000 && down.exp - t0 <= 62000, 'blocked for about 60 s');
     flagsMode = 'ok';
+  });
+
+  const slug = () => ({ custom_name: 'DrunkenSlug', custom_url: `${base}/slug/api`, custom_key: 'SLUGKEY', prio_custom: '2' });
+
+  await test('priorities: settings form has a priority per indexer and the fallback threshold', async () => {
+    const layout = await runtime({}, hooks).call({}, 'onSettings', []);
+    for (const k of ['prio_nzbgeek', 'prio_althub', 'prio_usenetcrawler', 'prio_dognzb', 'prio_custom']) {
+      const f = layout.find((x) => x.key === k);
+      assert.equal(f.type, 'select', k);
+      assert.equal(f.defaultValue, '1');
+      assert.deepEqual(f.options.map((o) => o.value), ['1', '2', '3']);
+    }
+    const fb = layout.find((x) => x.key === 'fallback_min');
+    assert.deepEqual(fb.options.map((o) => o.value), ['1', '3', '5', '10']);
+    assert.ok(layout.findIndex((x) => x.key === 'prio_nzbgeek') === layout.findIndex((x) => x.key === 'key_nzbgeek') + 1, 'right under the key');
+  });
+
+  await test('priorities: P2 only when P1 finds nothing', async () => {
+    const h = { ...hooks, urls: { nzbgeek: `${base}/api`, althub: `${base}/empty/api` } };
+    slugRequests.length = 0;
+    // altHUB (P1) has nothing → DrunkenSlug (P2).
+    let rt = runtime({}, h);
+    let streams = await rt.call({ key_althub: 'GOODKEY', ...slug() }, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.equal(streams.length, 2);
+    assert.ok(streams.every((s) => /^UD · DrunkenSlug/.test(s.name)));
+    assert.equal(slugRequests.length, 1);
+    assert.ok(rt.logs.some((l) => /→ 2 · P1: altHUB 0 \[imdbid\] → P2: DrunkenSlug 3 \[imdbid\]/.test(l)), rt.logs.join('\n'));
+
+    // NZBGeek (P1) finds it → DrunkenSlug is not asked at all.
+    slugRequests.length = 0;
+    rt = runtime({}, h);
+    streams = await rt.call({ key_nzbgeek: 'GOODKEY', ...slug() }, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.ok(streams.every((s) => /^UD · NZBGeek/.test(s.name)));
+    assert.equal(slugRequests.length, 0, 'P2 not called');
+    assert.ok(rt.logs.some((l) => /P1: NZBGeek 3 \[imdbid\] → P2: — \(DrunkenSlug\)/.test(l)), rt.logs.join('\n'));
+
+    // Fewer than 3 results from P1 (2 usable) → P2 as well.
+    rt = runtime({}, h);
+    streams = await rt.call({ key_nzbgeek: 'GOODKEY', ...slug(), fallback_min: '3' }, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.equal(slugRequests.length, 1);
+    assert.deepEqual([...new Set(streams.map((s) => s.name.split('\n')[0]))].sort(), ['UD · DrunkenSlug', 'UD · NZBGeek']);
+
+    // All priority 1 (default): both at once, as before.
+    slugRequests.length = 0;
+    rt = runtime({}, h);
+    streams = await rt.call({ key_nzbgeek: 'GOODKEY', ...slug(), prio_custom: '1' }, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.equal(slugRequests.length, 1);
+    assert.ok(rt.logs.some((l) => /→ 4 · NZBGeek 3 \[imdbid\], DrunkenSlug 3 \[imdbid\]/.test(l)), rt.logs.join('\n'));
+  });
+
+  await test('priorities: P1 over its daily limit counts as nothing; verify shows priorities', async () => {
+    const h = { ...hooks, urls: { nzbgeek: `${base}/api`, althub: `${base}/api` } };
+    const storage = {};
+    const rt = runtime(storage, h);
+    limitMode = true;
+    slugRequests.length = 0;
+    const streams = await rt.call({ key_nzbgeek: 'GOODKEY', ...slug() }, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    limitMode = false;
+    assert.ok(streams.length > 0 && streams.every((s) => /^UD · DrunkenSlug/.test(s.name)));
+    assert.equal(slugRequests.length, 1);
+    const v = await rt.call({ key_nzbgeek: 'GOODKEY', ...slug() }, 'onVerify', [{ key_nzbgeek: 'GOODKEY', ...slug() }]);
+    assert.match(v.message, /NZBGeek \(P1\)/);
+    assert.match(v.message, /DrunkenSlug \(P2\)/);
+  });
+
+  await test('daily limit from apilimits: the last allowed request blocks the indexer until midnight UTC', async () => {
+    const storage = {};
+    const rt = runtime(storage, hooks);
+    slugRequests.length = 0;
+    slugFull = true;
+    const own = { custom_name: 'DrunkenSlug', custom_url: `${base}/slug/api`, custom_key: 'SLUGKEY' };
+    const streams = await rt.call(own, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.equal(streams.length, 2, 'results of the last allowed request are used');
+    assert.equal(slugRequests.length, 1);
+    // Another title (not cached): no request, skipped as over the limit.
+    await rt.call(own, 'getStreams', ['27205', 'movie', null, null, { imdbId: 'tt1375666' }]);
+    assert.equal(slugRequests.length, 1, 'blocked indexer not called');
+    assert.ok(rt.logs.some((l) => /DrunkenSlug ✕ Daily limit reached \(skipped until midnight UTC\)/.test(l)), rt.logs.join('\n'));
+    const blockedKey = Object.keys(storage).find((k) => k.startsWith('blocked:'));
+    const until = JSON.parse(storage[blockedKey]).v;
+    const d = new Date();
+    assert.equal(until, Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1));
+    slugFull = false;
   });
 
   server.close();

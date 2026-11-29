@@ -16,7 +16,7 @@
  * list waits at most a second for it.
  */
 
-var VERSION = '1.3.1';
+var VERSION = '1.4.0';
 
 var TEST = (typeof globalThis.__usenetDirectTest === 'object' && globalThis.__usenetDirectTest) || {};
 
@@ -53,14 +53,21 @@ var FALLBACK_CAPS = { tvParams: ['q', 'tvdbid', 'season', 'ep'], movieParams: ['
 
 function onSettings() {
   return [
-    { type: 'info', label: 'Usenet Direct ' + VERSION, description: 'Enter the API key of at least one indexer. All indexers with a key are searched at once; streams play in Nuvio Usenet (servers in Settings → Usenet).' },
+    { type: 'info', label: 'Usenet Direct ' + VERSION, description: 'Enter the API key of at least one indexer. Indexers with the same priority are searched at once; priority 2 and 3 only when the higher ones find too little. Streams play in Nuvio Usenet (servers in Settings → Usenet).' },
     { type: 'text', key: 'key_nzbgeek', label: 'NZBGeek API key', isPassword: true, placeholder: 'nzbgeek.info → Profile' },
+    prioField('nzbgeek', 'NZBGeek'),
     { type: 'text', key: 'key_althub', label: 'altHUB API key', isPassword: true, placeholder: 'althub.co.za → Profile' },
+    prioField('althub', 'altHUB'),
     { type: 'text', key: 'key_usenetcrawler', label: 'Usenet-Crawler API key', isPassword: true, placeholder: 'usenet-crawler.com → Profile' },
+    prioField('usenetcrawler', 'Usenet-Crawler'),
     { type: 'text', key: 'key_dognzb', label: 'DogNZB API key', isPassword: true, placeholder: 'dognzb.cr → Profile' },
+    prioField('dognzb', 'DogNZB'),
     { type: 'text', key: 'custom_name', label: 'Custom indexer — name', placeholder: 'optional' },
     { type: 'text', key: 'custom_url', label: 'Custom indexer — API URL', placeholder: 'https://…/api' },
     { type: 'text', key: 'custom_key', label: 'Custom indexer — API key', isPassword: true },
+    prioField('custom', 'Custom indexer'),
+    { type: 'select', key: 'fallback_min', label: 'Try the next priority when fewer results than', defaultValue: '1',
+      options: [{ label: '1 (nothing found)', value: '1' }, { label: '3', value: '3' }, { label: '5', value: '5' }, { label: '10', value: '10' }] },
     { type: 'select', key: 'max_res', label: 'Highest resolution', defaultValue: '2160p',
       options: [{ label: '2160p (4K)', value: '2160p' }, { label: '1080p', value: '1080p' }, { label: '720p', value: '720p' }] },
     { type: 'toggle', key: 'include_sd', label: 'Include SD', defaultValue: false },
@@ -74,6 +81,14 @@ function onSettings() {
   ];
 }
 
+// Priority: 1 = always; 2, 3 = only when the higher priorities find too little
+// (fewer usable results than `fallback_min`; errors and daily limits count as nothing).
+function prioField(id, name) {
+  return { type: 'select', key: 'prio_' + id, label: name + ' — priority', defaultValue: '1',
+    options: [{ label: '1 — always', value: '1' }, { label: '2 — only if priority 1 finds too little', value: '2' },
+      { label: '3 — only if 1 and 2 find too little', value: '3' }] };
+}
+
 function readSettings(raw) {
   var s = raw || {};
   var text = function (key) { return typeof s[key] === 'string' ? s[key].trim() : (s[key] == null ? '' : String(s[key]).trim()); };
@@ -84,16 +99,17 @@ function readSettings(raw) {
     return fallback;
   };
   var number = function (key) { var n = parseFloat(text(key).replace(',', '.')); return isFinite(n) && n > 0 ? n : 0; };
+  var prio = function (id) { var p = parseInt(text('prio_' + id), 10); return p >= 1 && p <= 3 ? p : 1; };
 
   var indexers = [];
   INDEXERS.forEach(function (ix) {
     var key = text('key_' + ix.id);
-    if (key) indexers.push({ id: ix.id, name: ix.name, url: (TEST.urls && TEST.urls[ix.id]) || ix.url, key: key });
+    if (key) indexers.push({ id: ix.id, name: ix.name, url: (TEST.urls && TEST.urls[ix.id]) || ix.url, key: key, priority: prio(ix.id) });
   });
   var customUrl = text('custom_url');
   var customKey = text('custom_key');
   if (customUrl && customKey && /^https?:\/\//i.test(customUrl)) {
-    indexers.push({ id: 'custom', name: text('custom_name') || hostName(customUrl), url: customUrl.replace(/\/+$/, ''), key: customKey });
+    indexers.push({ id: 'custom', name: text('custom_name') || hostName(customUrl), url: customUrl.replace(/\/+$/, ''), key: customKey, priority: prio('custom') });
   }
 
   var maxRes = ['2160p', '1080p', '720p'].indexOf(text('max_res')) >= 0 ? text('max_res') : '2160p';
@@ -101,6 +117,7 @@ function readSettings(raw) {
   var res = order.slice(order.indexOf(maxRes));
   if (bool('include_sd', false)) res.push('sd');
   var max = parseInt(text('max_results'), 10);
+  var fallbackMin = parseInt(text('fallback_min'), 10);
 
   return {
     indexers: indexers,
@@ -110,7 +127,8 @@ function readSettings(raw) {
     maxEpisodeGb: number('max_episode_gb'),
     preferCz: bool('prefer_cz', true),
     hideCam: bool('hide_cam', true),
-    titulkySubs: bool('titulky_subs', false)
+    titulkySubs: bool('titulky_subs', false),
+    fallbackMin: fallbackMin >= 1 && fallbackMin <= 10 ? fallbackMin : 1
   };
 }
 
@@ -292,7 +310,14 @@ function parseSearch(xml) {
     if (item.guid && item.title) items.push(item);
   }
   var total = toInt(r.total);
-  return { total: total === null ? items.length : total, items: items };
+  // Account limits, when the indexer sends them (nZEDb/Newznab+: altHUB, DrunkenSlug…; NZBGeek doesn't).
+  var lim = xml.match(/<newznab:apilimits\b([^>]*?)\/?>/i);
+  var l = lim ? tagAttrs(lim[1]) : null;
+  return {
+    total: total === null ? items.length : total,
+    items: items,
+    limits: l ? { apiCurrent: toInt(l.apicurrent), apiMax: toInt(l.apimax) } : null
+  };
 }
 
 function parseCaps(xml) {
@@ -344,11 +369,13 @@ function isBlocked(indexer) {
   return Boolean(until && until > Date.now());
 }
 
+function blockUntilMidnight(indexer) {
+  var until = nextUtcMidnight();
+  cacheSet('blocked:' + keyTag(indexer), until, until - Date.now());
+}
+
 function noteError(indexer, e) {
-  if (e instanceof NewznabError && e.isLimit()) {
-    var until = nextUtcMidnight();
-    cacheSet('blocked:' + keyTag(indexer), until, until - Date.now());
-  }
+  if (e instanceof NewznabError && e.isLimit()) blockUntilMidnight(indexer);
   throw e;
 }
 
@@ -364,6 +391,10 @@ async function searchPages(indexer, kind, query, maxPages) {
       r = parseSearch(await request(indexer, params));
     } catch (e) {
       noteError(indexer, e);
+    }
+    // This request used the last allowed one of the day: don't spend another on an error.
+    if (r.limits && r.limits.apiMax > 0 && r.limits.apiCurrent !== null && r.limits.apiCurrent >= r.limits.apiMax) {
+      blockUntilMidnight(indexer);
     }
     r.items.forEach(function (it) {
       if (seen[it.guid]) return;
@@ -878,7 +909,7 @@ async function getStreams(tmdbId, mediaType, season, episode, context) {
   // list returned at the end replaces them.
   var emit = context && typeof context.emit === 'function' ? context.emit : null;
 
-  var groups = await Promise.all(settings.indexers.map(async function (indexer) {
+  var searchOne = async function (indexer) {
     try {
       var r = req.type === 'movie'
         ? await searchMovie(indexer, imdb)
@@ -895,16 +926,34 @@ async function getStreams(tmdbId, mediaType, season, episode, context) {
       var message = e instanceof NewznabError ? e.description + ' (' + e.code + ')' : String((e && e.message) || e);
       return { indexer: indexer, items: [], error: message };
     }
-  }));
+  };
+
+  // Priorities: the same priority at once, the next one only while fewer than
+  // `fallbackMin` usable results (after filters) have been found.
+  var levels = [];
+  settings.indexers.forEach(function (ix) { if (levels.indexOf(ix.priority) < 0) levels.push(ix.priority); });
+  levels.sort(function (a, b) { return a - b; });
+  var groups = [];
+  var skipped = [];
+  var all = [];
+  for (var li = 0; li < levels.length; li++) {
+    var tier = settings.indexers.filter(function (ix) { return ix.priority === levels[li]; });
+    if (li > 0 && all.length >= settings.fallbackMin) {
+      tier.forEach(function (ix) { skipped.push(ix); });
+      continue;
+    }
+    var found = await Promise.all(tier.map(searchOne));
+    found.forEach(function (g) {
+      g.priority = levels[li];
+      groups.push(g);
+      selectEntries(g.items, req, settings).forEach(function (e) {
+        e.indexer = g.indexer;
+        all.push(e);
+      });
+    });
+  }
 
   var now = Date.now();
-  var all = [];
-  groups.forEach(function (g) {
-    selectEntries(g.items, req, settings).forEach(function (e) {
-      e.indexer = g.indexer;
-      all.push(e);
-    });
-  });
   all.sort(function (a, b) { return compare(a, b, settings.preferCz); });
 
   var titulkyNote = '';
@@ -913,10 +962,19 @@ async function getStreams(tmdbId, mediaType, season, episode, context) {
     all.sort(function (a, b) { return compare(a, b, settings.preferCz); });
   }
 
+  var one = function (g) {
+    return g.indexer.name + ' ' + (g.error ? '✕ ' + g.error : g.items.length + (g.via ? ' [' + g.via + ']' : ''));
+  };
+  // More priorities: "P1: altHUB 0 → P2: DrunkenSlug 7"; unused ones "P2: — (DrunkenSlug)".
+  var per = levels.length > 1
+    ? levels.map(function (p) {
+      var ran = groups.filter(function (g) { return g.priority === p; });
+      return 'P' + p + ': ' + (ran.length ? ran.map(one).join(', ')
+        : '— (' + skipped.filter(function (ix) { return ix.priority === p; }).map(function (ix) { return ix.name; }).join(', ') + ')');
+    }).join(' → ')
+    : groups.map(one).join(', ');
   console.log('Usenet Direct ' + (req.type === 'movie' ? imdb : imdb + ' S' + req.season + 'E' + req.episode)
-    + ' → ' + all.length + ' · ' + groups.map(function (g) {
-      return g.indexer.name + ' ' + (g.error ? '✕ ' + g.error : g.items.length + (g.via ? ' [' + g.via + ']' : ''));
-    }).join(', ') + titulkyNote + ' · ' + (Date.now() - started) + ' ms');
+    + ' → ' + all.length + ' · ' + per + titulkyNote + ' · ' + (Date.now() - started) + ' ms');
 
   return all.map(function (e) { return toStream(e, now); });
 }
@@ -936,6 +994,14 @@ async function onVerify(rawSettings) {
       return { ok: false, text: indexer.name + ' ✕ ' + message };
     }
   }));
+  var usedPrio = {};
+  settings.indexers.forEach(function (ix) { usedPrio[ix.priority] = true; });
+  if (Object.keys(usedPrio).length > 1) {
+    results.forEach(function (r, i) {
+      var p = settings.indexers[i].priority;
+      r.text = r.text.replace(settings.indexers[i].name, settings.indexers[i].name + ' (P' + p + ')');
+    });
+  }
   if (settings.titulkySubs) {
     try {
       await titulkyRequest({ imdb: 'tt0281364', season: null, episode: null, names: ['Wasabi.2001.720p.BluRay.x264-PimpRG'] }, 8000);
