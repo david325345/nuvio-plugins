@@ -8,7 +8,7 @@
       "id": "usenet-direct",
       "name": "Usenet Direct",
       "description": "Newznab indexers by IMDb id → Nuvio Usenet",
-      "version": "1.3.0",
+      "version": "1.3.1",
       "logo": "https://raw.githubusercontent.com/david325345/nuvio-plugins/main/usenet-direct-logo.png",
       "filename": "usenet-direct.js",
       "supportedTypes": [

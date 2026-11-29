@@ -208,10 +208,12 @@ async function test(name, fn) {
     assert.notEqual(plain[0].behaviorHints.filename, frds.behaviorHints.filename, 'FRDS is not first without the mark');
     assert.equal(streams[0], frds, 'group match moves up');
     assert.equal(frds.name, 'UD · NZBGeek\n1080p · 👑🇨🇿');
+    assert.equal(frds.behaviorHints.indexer, 'NZBGeek · 👑🇨🇿', 'mark for AIOStreams');
     assert.match(frds.description, /\nTitulky\.com: CZ subs · match release group \+ source\n/);
     assert.ok(!/Titulky\.com:.*🇨🇿/.test(frds.description), 'no flags in the description line');
     const other = streams.find((s) => !/FRDS/.test(s.behaviorHints.filename));
     assert.equal(other.name.split('\n')[1], '1080p');
+    assert.equal(other.behaviorHints.indexer, 'NZBGeek');
     assert.ok(rt.logs.some((l) => /Titulky 1\/2 \(\d+ ms\)/.test(l)), rt.logs.join('\n'));
 
     // Same search again within 10 minutes: answer from memory.
@@ -231,6 +233,7 @@ async function test(name, fn) {
     assert.equal(flagCalls[0].body.episode, 2);
     const tsrg = streams.find((s) => /TSRG/.test(s.behaviorHints.filename));
     assert.match(tsrg.name, /\n1080p · 🇨🇿🇸🇰$/);
+    assert.equal(tsrg.behaviorHints.indexer, 'NZBGeek · 🇨🇿🇸🇰');
     assert.match(tsrg.description, /\nTitulky\.com: CZ\+SK subs · match source/);
   });
 

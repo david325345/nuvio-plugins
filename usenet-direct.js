@@ -16,7 +16,7 @@
  * list waits at most a second for it.
  */
 
-var VERSION = '1.3.0';
+var VERSION = '1.3.1';
 
 var TEST = (typeof globalThis.__usenetDirectTest === 'object' && globalThis.__usenetDirectTest) || {};
 
@@ -716,8 +716,9 @@ function selectEntries(items, req, settings) {
 
 function toStream(e, now) {
   var res = RES_LABEL[e.rel.resolution];
+  var mark = e.tsubs ? e.tsubs.replace(/\s+/g, '') : '';
   var second = [res, e.czAudio ? '🇨🇿' : null].filter(Boolean).join(' ');
-  if (e.tsubs) second = (second ? second + ' · ' : '') + e.tsubs.replace(/\s+/g, '');
+  if (mark) second = (second ? second + ' · ' : '') + mark;
   var name = ['UD · ' + e.indexer.name, second].filter(Boolean).join('\n');
   return {
     name: name,
@@ -729,7 +730,10 @@ function toStream(e, now) {
       notWebReady: true,
       bingeGroup: 'usenet-direct|' + e.rel.resolution + '|' + e.rel.source + '|' + (e.rel.group || ''),
       videoSize: e.item.size || undefined,
-      filename: e.item.title
+      filename: e.item.title,
+      // AIOStreams reads this field (its Preferred expressions and formatter
+      // can't see name/description), so the Titulky.com mark goes here too.
+      indexer: e.indexer.name + (mark ? ' · ' + mark : '')
     }
   };
 }
