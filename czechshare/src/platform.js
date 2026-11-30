@@ -18,7 +18,10 @@ const config = {
     HELLSPY_PROXY: 'direct',
     HELLSPY_ON: true,
     HELLSPY_API: 'https://api.hellspy.to/gw',
-    HTTP: { open_timeout: 4000, response_timeout: 8000, read_timeout: 12000 }
+    HTTP: { open_timeout: 4000, response_timeout: 8000, read_timeout: 12000 },
+    // přihlášení k Webshare / Fastshare v souborech pluginu: Nuvio zahodí kontext po 10 min nečinnosti
+    // a nové přihlášení by zdrželo (a při zaseknutí shodilo) první hledání
+    PERSIST_LOGINS: true
 };
 
 const log = (...a) => console.log(...a);
@@ -27,7 +30,9 @@ const dbg = () => {};
 // ---- trvalá mezipaměť: soubor v NUVIO.files (až 50 MB), jinak localStorage ----
 const H = 3600 * 1000;
 const STALE_MS = 60 * 24 * H;
-const CAPS = { tmdb: 2000, resolve: 2000, files: 8000 };
+const CAPS = { tmdb: 2000, resolve: 2000, files: 8000, tokens: 20, fslogins: 20 };
+// malé mezipaměti uložit hned (kontext může skončit dřív než za 15 s)
+const IMMEDIATE = new Set(['tokens', 'fslogins']);
 const store = {
     read(name) {
         try {
@@ -43,6 +48,7 @@ const store = {
 
 class PersistentCache {
     constructor(name, max = 50000) {
+        this.immediate = IMMEDIATE.has(name);
         this.name = `cache-${name}.json`;
         this.max = Math.min(max, CAPS[name] || 1000);
         this.map = null; this.dirty = false; this.timer = null;
@@ -65,8 +71,14 @@ class PersistentCache {
         map.delete(key);
         map.set(key, { v: val, e: Date.now() + ttlMs });
         this.dirty = true;
+        if (this.immediate) { this.save(); return; }
         // uložit nejdřív po 15 s (víc zápisů z jednoho hledání = jedno uložení)
         if (!this.timer) this.timer = setTimeout(() => { this.timer = null; this.save(); }, 15000);
+    }
+    delete(key) {
+        if (!this.load().delete(key)) return;
+        this.dirty = true;
+        this.save();
     }
     save() {
         if (!this.dirty || !this.map) return;

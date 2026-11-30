@@ -1,5 +1,5 @@
-// CzechShare 1.1.2 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.15.0 (977aa81, parser ca68fbbbf997).
+// CzechShare 1.1.3 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.16.0 (86c3545, parser b3aefd686991).
 "use strict";
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res) => function __init() {
@@ -184,7 +184,8 @@ var require_matcher = __commonJS({
       vs: "v",
       versus: "v",
       doktor: "dr",
-      doctor: "dr"
+      doctor: "dr",
+      volume: "vol"
     };
     function tokens(str) {
       const n = normalize(str);
@@ -513,7 +514,7 @@ var require_matcher = __commonJS({
     function isNonVideo(fileName) {
       return NON_VIDEO.test(String(fileName || "").trim());
     }
-    var DESC_WORDS = new Set("akcni akcia akcny krimi drama thriller scifi sci fi fantasy horor horror komedie komedia rodinny animovany animak dobrodruzny valecny western dokument dokumentarni romanticky mysteriozni zivotopisny sportovni hudebni historicky psychologicky erotic novinky novinka novinkа kino kinorip kinoverze csfd imdb hodnoceni by from upload uploaded rip tvrip hdrip dvdscr screener dvbt dvb koukatelne verze verzia rezie usa uk cr sr".split(" "));
+    var DESC_WORDS = new Set("akcni akcia akcny krimi drama thriller scifi sci fi fantasy horor horror komedie komedia rodinny animovany animak dobrodruzny valecny western dokument dokumentarni romanticky mysteriozni zivotopisny sportovni hudebni historicky psychologicky valecne romanticke romanticka romant historicke historicka histor rodinne rodinna animovane animovana dobrodruzne psychologicke psychologicka kriminalni zivotopisne erotic novinky novinka novinkа kino kinorip kinoverze csfd imdb hodnoceni by from upload uploaded rip tvrip hdrip dvdscr screener dvbt dvb koukatelne verze verzia rezie usa uk cr sr".split(" "));
     function subtitleNoise(fileName, name, allow, mode) {
       const cleaned = stripLeadingGroups(fileName).replace(/[([{]/g, " qqstopqq ");
       const hit = afterName(cleaned, name);
@@ -1067,14 +1068,18 @@ var require_platform = __commonJS({
       HELLSPY_PROXY: "direct",
       HELLSPY_ON: true,
       HELLSPY_API: "https://api.hellspy.to/gw",
-      HTTP: { open_timeout: 4e3, response_timeout: 8e3, read_timeout: 12e3 }
+      HTTP: { open_timeout: 4e3, response_timeout: 8e3, read_timeout: 12e3 },
+      // přihlášení k Webshare / Fastshare v souborech pluginu: Nuvio zahodí kontext po 10 min nečinnosti
+      // a nové přihlášení by zdrželo (a při zaseknutí shodilo) první hledání
+      PERSIST_LOGINS: true
     };
     var log = (...a) => console.log(...a);
     var dbg = () => {
     };
     var H = 3600 * 1e3;
     var STALE_MS = 60 * 24 * H;
-    var CAPS = { tmdb: 2e3, resolve: 2e3, files: 8e3 };
+    var CAPS = { tmdb: 2e3, resolve: 2e3, files: 8e3, tokens: 20, fslogins: 20 };
+    var IMMEDIATE = /* @__PURE__ */ new Set(["tokens", "fslogins"]);
     var store = {
       read(name) {
         try {
@@ -1091,6 +1096,7 @@ var require_platform = __commonJS({
     };
     var PersistentCache = class {
       constructor(name, max = 5e4) {
+        this.immediate = IMMEDIATE.has(name);
         this.name = `cache-${name}.json`;
         this.max = Math.min(max, CAPS[name] || 1e3);
         this.map = null;
@@ -1122,10 +1128,19 @@ var require_platform = __commonJS({
         map.delete(key);
         map.set(key, { v: val, e: Date.now() + ttlMs });
         this.dirty = true;
+        if (this.immediate) {
+          this.save();
+          return;
+        }
         if (!this.timer) this.timer = _setTimeout(() => {
           this.timer = null;
           this.save();
         }, 15e3);
+      }
+      delete(key) {
+        if (!this.load().delete(key)) return;
+        this.dirty = true;
+        this.save();
       }
       save() {
         if (!this.dirty || !this.map) return;
@@ -1200,7 +1215,7 @@ var require_engine = __commonJS({
       }
     };
     var H = 3600 * 1e3;
-    var tokenCache = new TTLCache(500);
+    var tokenCache = P.config.PERSIST_LOGINS ? new PersistentCache("tokens", 50) : new TTLCache(500);
     var linkCache = new TTLCache(2e3);
     var tmdbCache = new PersistentCache("tmdb");
     var resolveCache = new PersistentCache("resolve");
@@ -1234,9 +1249,9 @@ ${cfg.password}`);
       "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
       "Accept": "text/xml; charset=UTF-8"
     };
-    async function wsPost(endpoint, params) {
+    async function wsPost(endpoint, params, opts = null) {
       const body = Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
-      const resp = await needle("post", `https://webshare.cz/api/${endpoint}/`, body, { headers: WS_HEADERS, ...HTTP });
+      const resp = await needle("post", `https://webshare.cz/api/${endpoint}/`, body, { headers: WS_HEADERS, ...HTTP, ...opts || {} });
       const ch = resp.body && resp.body.children;
       if (!Array.isArray(ch)) throw new Error(`Webshare ${endpoint}: neplatná odpověď (HTTP ${resp.statusCode})`);
       const get = (name) => {
@@ -1247,11 +1262,12 @@ ${cfg.password}`);
     }
     var WsError = class extends Error {
     };
+    var LOGIN_HTTP = { open_timeout: 3e3, response_timeout: 5e3, read_timeout: 5e3 };
     async function wsLogin(username, password) {
-      const s = await wsPost("salt", { username_or_email: username });
+      const s = await wsPost("salt", { username_or_email: username }, LOGIN_HTTP);
       if (s.status !== "OK" || !s.get("salt")) throw new WsError("Neznámé uživatelské jméno");
       const hashed = P.sha1hex(md5crypt(password, s.get("salt")));
-      const l = await wsPost("login", { username_or_email: username, password: hashed, keep_logged_in: 1 });
+      const l = await wsPost("login", { username_or_email: username, password: hashed, keep_logged_in: 1 }, LOGIN_HTTP);
       if (l.status !== "OK" || !l.get("token")) throw new WsError("Špatné jméno nebo heslo");
       return l.get("token");
     }
@@ -1435,7 +1451,7 @@ ${cfg.password}`);
     }
     var FS_API = "https://fastshare.cz/api/api_kodi.php";
     var FS_HEADERS = { "User-Agent": "Kodi/20", Accept: "application/json" };
-    var fsSessions = new TTLCache(500);
+    var fsSessions = P.config.PERSIST_LOGINS ? new PersistentCache("fslogins", 50) : new TTLCache(500);
     var fsFiles = new TTLCache(5e3);
     var FsError = class extends Error {
     };
@@ -1914,6 +1930,20 @@ ${cfg.fs_password}`);
       if (!(n >= 2) || M.nameTokens(base).join("").length < 5) return null;
       return { base, season: n };
     }
+    function seasonBaseNames(names) {
+      const have = new Set(names.map((n) => M.nameTokens(n.text).join(" ")));
+      const out = [];
+      for (const n of names.filter((x) => x.kind === "anime" && !x.short)) {
+        if (out.length >= 2) break;
+        const sb = seasonBase(n.text);
+        if (!sb) continue;
+        const k = M.nameTokens(sb.base).join(" ");
+        if (have.has(k)) continue;
+        have.add(k);
+        out.push({ text: sb.base, kind: "anime", seasonOnly: sb.season });
+      }
+      return out;
+    }
     function longCut(text) {
       if (!text || M.tokens(text).length <= 10) return null;
       const m = String(text).match(/^(.*?\S)\s*[.,!?]+(?:\s|$)/);
@@ -2044,20 +2074,7 @@ ${cfg.fs_password}`);
         ...an.filter(Boolean).map((n) => ({ ...n, kind: "anime" }))
       ], 9);
       if (!names.length) return null;
-      if (rs && type === "series") {
-        const have = new Set(names.map((n) => M.nameTokens(n.text).join(" ")));
-        let added = 0;
-        for (const n of names.filter((x) => x.kind === "anime" && !x.short)) {
-          if (added >= 2) break;
-          const sb = seasonBase(n.text);
-          if (!sb || sb.season !== (rs.season || season)) continue;
-          const k = M.nameTokens(sb.base).join(" ");
-          if (have.has(k)) continue;
-          have.add(k);
-          names.push({ text: sb.base, kind: "anime", seasonOnly: sb.season });
-          added++;
-        }
-      }
+      if (rs && type === "series") names.push(...seasonBaseNames(names));
       const allow = new Set(names.flatMap((n) => M.nameTokens(n.full || n.text)));
       return {
         type,
@@ -2218,6 +2235,9 @@ ${cfg.fs_password}`);
     function animeSeasonOk(pe, n, plan) {
       if (pe.season === null) return true;
       if (pe.season === plan.season || pe.season === plan.alSeason) return true;
+      if (n.seasonOnly && pe.season === n.seasonOnly) return true;
+      const sb = n.kind === "anime" ? seasonBase(n.text) : null;
+      if (sb && pe.season === sb.season) return true;
       return pe.season === 1 && seasonInName(n);
     }
     function seasonInName(n) {
@@ -2837,6 +2857,10 @@ ${cfg.fs_password}`);
       if (hit) return { ...hit, cached: true };
       return once(key, async () => {
         const t0 = Date.now();
+        if (hasWs(cfg)) getToken(cfg).catch(() => {
+        });
+        if (hasFs(cfg)) fsSession(cfg).catch(() => {
+        });
         const plan = await buildPlan(type, id, cfg);
         if (!plan) {
           archiveWrite({ t: (/* @__PURE__ */ new Date()).toISOString(), kind: "stream", type, id, names: [], note: "bez názvů" });
@@ -3494,6 +3518,7 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
       withNameVariants,
       nameVariants,
       animeIdParts,
+      seasonBaseNames,
       decodeEntities,
       bonusWord,
       sameNameVerdict,
@@ -3559,8 +3584,8 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
 // czechshare/src/plugin.js
 init_timers();
 var E = require_engine();
-var VERSION = "1.1.2";
-var ENGINE_VERSION = true ? "8.15.0" : "dev";
+var VERSION = "1.1.3";
+var ENGINE_VERSION = true ? "8.16.0" : "dev";
 var ASSETS = "https://raw.githubusercontent.com/david325345/webshare-stremio-docker/main/public";
 var ARCHIVE_URL = "https://webshare-stremio.freeddns.org/api/archive";
 function onSettings() {

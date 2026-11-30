@@ -289,10 +289,30 @@ test('archiv hledání s Fastshare: zdroj fs, délka a rozlišení, bez údajů 
     assert.equal(archived.length, 1);
     const rec = archived[0].record;
     assert.equal(rec.src, 'f');
-    assert.match(rec.v, /^8\.\d+\.\d+\+nuvio-1\.1\.2$/);
+    assert.match(rec.v, /^8\.\d+\.\d+\+nuvio-1\.1\.3$/);
     assert.ok(rec.files.some(f => f.src === 'fs' && f.len === 8178 && f.res === '1920x800' && f.sent === 1), JSON.stringify(rec.files));
     const text = JSON.stringify(archived[0]);
     assert.ok(!text.includes(FS_PASSWORD) && !text.includes(FS_HASH) && !text.includes('david'), 'nic o uživateli');
+});
+
+test('přihlášení přežije zahození kontextu (Nuvio po 10 min nečinnosti): token a session ze souborů pluginu', async () => {
+    const files = {};
+    const logins = () => requests.filter(r => /webshare\.cz\/api\/(salt|login)\/|process=login/.test(r)).length;
+    const rt1 = createRuntime({ code, scraperId: 'czechshare', files, globals: { TMDB_API_KEY: 'tmdbkey123' } });
+    const before = logins();
+    const s1 = await rt1.call({ ...ACCOUNT, ...FS_ACCOUNT, hellspy: false }, 'getStreams', MATRIX);
+    assert.ok(s1.some(s => s.resolve.w) && s1.some(s => s.resolve.f), 'Webshare i Fastshare');
+    assert.equal(logins() - before, 3, 'poprvé: salt + login + Fastshare login');
+    assert.ok(files['cache-tokens.json'] && files['cache-fslogins.json'], 'uloženo hned');
+    assert.ok(!files['cache-tokens.json'].includes(PASSWORD) && !files['cache-fslogins.json'].includes(FS_PASSWORD), 'bez hesla');
+    // nový kontext (jako po 10 min nečinnosti) se stejnými soubory pluginu
+    const rt2 = createRuntime({ code, scraperId: 'czechshare', files, globals: { TMDB_API_KEY: 'tmdbkey123' } });
+    const mid = logins();
+    const s2 = await rt2.call({ ...ACCOUNT, ...FS_ACCOUNT, hellspy: false }, 'getStreams', [...MATRIX.slice(0, 4), { ...MATRIX[4], videoId: 'tt0133093' }]);
+    assert.ok(s2.length > 0);
+    const link = await rt2.call({ ...ACCOUNT, ...FS_ACCOUNT, hellspy: false }, 'resolveStream', [s2.find(s => s.resolve.f).resolve, {}]);
+    assert.match(link, new RegExp(`session=${FS_HASH}`));
+    assert.equal(logins() - mid, 0, 'po zahození kontextu bez nového přihlášení');
 });
 
 test('katalog Fastshare Hledat (vypínatelný), detail a stream souboru z katalogu', async () => {
