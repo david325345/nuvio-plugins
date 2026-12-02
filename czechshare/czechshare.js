@@ -1,5 +1,5 @@
-// CzechShare 1.1.3 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.16.0 (86c3545, parser b3aefd686991).
+// CzechShare 1.1.4 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.17.0 (a4dd8af, parser 4b1f2b8d296c).
 "use strict";
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res) => function __init() {
@@ -610,6 +610,7 @@ var require_matcher = __commonJS({
       if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
       return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
     }
+    var woJoin = (ts) => ts.map((t) => t === "wo" ? "o" : t).join("");
     function repairName(fileName, names, season, episode, { anime = false, alEpisode = null } = {}) {
       const raw = stripLeadingGroups(fileName);
       const ft = normalize(raw).split(" ").filter(Boolean);
@@ -643,7 +644,7 @@ var require_matcher = __commonJS({
         const ck = (t) => t.replace(/c/g, "k").replace(/w/g, "v");
         const swap = !same && !near && nc.length >= 5 && compact.length === nc.length && compact !== nc && ck(compact) === ck(nc) && levOne(compact, nc);
         const lv = (t) => t.replace(/ou/g, "o").replace(/uu/g, "u").replace(/oo/g, "o");
-        const romaji = !same && !near && !swap && anime && nc.length >= 15 && lv(compact) === lv(nc);
+        const romaji = !same && !near && !swap && anime && nc.length >= 15 && (lv(compact) === lv(nc) || lv(woJoin(head)) === lv(woJoin(tokens(name))));
         if (!same && !near && !swap && !romaji) continue;
         const text = [name, ...years, ...ft.slice(mk)].join(" ");
         return { name, text, how: same ? "spojený" : romaji ? "přepis" : "překlep" };
@@ -656,11 +657,15 @@ var require_matcher = __commonJS({
       while (m = re.exec(raw)) {
         const ep = +m[1];
         if (!eps.includes(ep)) continue;
-        const compact = tokens(raw.slice(0, m.index)).join("");
+        const pt = tokens(raw.slice(0, m.index));
+        const compact = pt.join("");
         for (const name of names) {
-          const nc = tokens(name).join("");
-          if (nc.length < 15 || compact !== nc) continue;
-          return { name, text: `${name} - ${m[1]}${raw.slice(m.index + m[0].length)}`, how: "spojený" };
+          const nt = tokens(name);
+          const nc = nt.join("");
+          if (nc.length < 15) continue;
+          const same = compact === nc;
+          if (!same && woJoin(pt) !== woJoin(nt)) continue;
+          return { name, text: `${name} - ${m[1]}${raw.slice(m.index + m[0].length)}`, how: same ? "spojený" : "přepis" };
         }
       }
       return null;
@@ -2401,11 +2406,29 @@ ${cfg.fs_password}`);
       const shared = new Set(sn.others.flatMap((o) => o.n));
       return plan.names.some((n) => !n.short && !shared.has(M.tokens(n.text).join(" ")) && nameOk(f.name, n, plan));
     }
+    function seasonSuffix(text, plan) {
+      let sb = seasonBase(text);
+      if (!sb) {
+        const m = String(text || "").match(/^(.*\S)\s+([2-4])$/);
+        sb = m && M.nameTokens(m[1]).join("").length >= 5 ? { base: m[1], season: +m[2] } : null;
+      }
+      if (!sb) return null;
+      const k = M.nameTokens(sb.base).join(" ");
+      return plan.names.some((x) => M.nameTokens(x.text).join(" ") === k) ? sb : null;
+    }
     function judgeNames(f, plan, anyTitle) {
       let reason = anyTitle ? "jiný podtitul" : "název nesedí", seen = null;
       const split = plan.alEpisode && plan.alEpisode < plan.episode;
-      for (const n of plan.names) {
-        if (!nameOk(f.name, n, plan)) continue;
+      const okNames = plan.names.filter((n) => nameOk(f.name, n, plan));
+      const tk = okNames.map((n) => M.nameTokens(n.text));
+      const longerHit = (i) => okNames.some((m, j) => {
+        if (j === i || tk[j].length <= tk[i].length || !tk[i].every((t, k) => tk[j][k] === t)) return false;
+        const ss = seasonSuffix(m.text, plan);
+        return !(ss && M.nameTokens(ss.base).join(" ") === tk[i].join(" "));
+      });
+      for (let i = 0; i < okNames.length; i++) {
+        const n = okNames[i];
+        if (longerHit(i)) continue;
         const hit = M.afterName(f.name, n.text);
         const seq = hit ? M.sequelSeason(hit.rest) : null;
         const rest = hit ? seq ? hit.rest.slice(1) : hit.rest : void 0;
@@ -2427,6 +2450,10 @@ ${cfg.fs_password}`);
           continue;
         }
         if (pe.season === null && seq) pe.season = seq;
+        if (pe.season === null && n.kind === "franchise") {
+          const ss = seasonSuffix(n.text, plan);
+          if (ss) pe.season = ss.season;
+        }
         if (n.seasonOnly && pe.season !== n.seasonOnly) {
           if (!seen) reason = pe.season === null ? "bez značky sezóny" : `jiná sezóna (S${pe.season})`;
           continue;
@@ -2452,7 +2479,7 @@ ${cfg.fs_password}`);
         }
         reason = pe.season !== null && pe.season !== plan.season && pe.episode === plan.episode ? `jiná sezóna (S${pe.season})` : `jiný díl (${pe.season !== null ? "S" + pe.season : ""}E${pe.episode})`;
       }
-      if (reason === "název nesedí" && !f._fixed) {
+      if ((reason === "název nesedí" || reason === "jiný podtitul") && !f._fixed) {
         const fx = M.repairName(
           f.name,
           plan.names.map((n) => n.text),
@@ -2463,7 +2490,7 @@ ${cfg.fs_password}`);
         if (fx) {
           const j = judgeFile({ ...f, name: fx.text, _fixed: true }, plan);
           if (j.ok) return { ...j, exact: false, reason: `zkomolený název (${fx.how})` };
-          return { ...j, reason: `${j.reason} [zkomolený]` };
+          if (reason === "název nesedí") return { ...j, reason: `${j.reason} [zkomolený]` };
         }
       }
       return { ok: false, reason, s: seen ? seen.season : void 0, e: seen ? seen.episode : void 0 };
@@ -3519,6 +3546,7 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
       nameVariants,
       animeIdParts,
       seasonBaseNames,
+      seasonSuffix,
       decodeEntities,
       bonusWord,
       sameNameVerdict,
@@ -3584,8 +3612,8 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
 // czechshare/src/plugin.js
 init_timers();
 var E = require_engine();
-var VERSION = "1.1.3";
-var ENGINE_VERSION = true ? "8.16.0" : "dev";
+var VERSION = "1.1.4";
+var ENGINE_VERSION = true ? "8.17.0" : "dev";
 var ASSETS = "https://raw.githubusercontent.com/david325345/webshare-stremio-docker/main/public";
 var ARCHIVE_URL = "https://webshare-stremio.freeddns.org/api/archive";
 function onSettings() {
