@@ -1,5 +1,5 @@
-// SKTorrent 1.0.3 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/sktorrent/src + kód addonu github.com/david325345/sktorrent-realdebrid-docker 3.10.3 (ccc307f).
+// SKTorrent 1.0.4 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/sktorrent/src + kód addonu github.com/david325345/sktorrent-realdebrid-docker 3.10.4 (747bd1f).
 "use strict";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -30,7 +30,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
-// shared/timers.js
+// ../shared/timers.js
 function _setTimeout(fn, ms, ...args) {
   return wrap(st(fn, ms, ...args));
 }
@@ -39,7 +39,7 @@ function _clearTimeout(t) {
 }
 var st, ct, si, ci, wrap, unwrap;
 var init_timers = __esm({
-  "shared/timers.js"() {
+  "../shared/timers.js"() {
     st = globalThis.setTimeout;
     ct = globalThis.clearTimeout;
     si = globalThis.setInterval;
@@ -55,9 +55,9 @@ var init_timers = __esm({
   }
 });
 
-// shared/formdata.js
+// ../shared/formdata.js
 var require_formdata = __commonJS({
-  "shared/formdata.js"(exports2, module2) {
+  "../shared/formdata.js"(exports2, module2) {
     "use strict";
     init_timers();
     init_node_globals();
@@ -97,10 +97,10 @@ ${v}\r
   }
 });
 
-// shared/node-globals.js
+// ../shared/node-globals.js
 var import_formdata, env, _process, _setImmediate;
 var init_node_globals = __esm({
-  "shared/node-globals.js"() {
+  "../shared/node-globals.js"() {
     import_formdata = __toESM(require_formdata());
     env = true ? JSON.parse('{"CSFD_URL":"","CSFD_PUBLIC_URL":"https://csfd-rating.duckdns.org"}') : {};
     _process = { env, on() {
@@ -113,9 +113,9 @@ var init_node_globals = __esm({
   }
 });
 
-// shared/axios.js
+// ../shared/axios.js
 var require_axios = __commonJS({
-  "shared/axios.js"(exports2, module2) {
+  "../shared/axios.js"(exports2, module2) {
     "use strict";
     init_timers();
     init_node_globals();
@@ -232,9 +232,9 @@ var require_axios = __commonJS({
   }
 });
 
-// sktorrent/src/cache.js
+// src/cache.js
 var require_cache = __commonJS({
-  "sktorrent/src/cache.js"(exports2, module2) {
+  "src/cache.js"(exports2, module2) {
     "use strict";
     init_timers();
     init_node_globals();
@@ -365,9 +365,9 @@ var require_cache = __commonJS({
   }
 });
 
-// shared/hash.js
+// ../shared/hash.js
 var require_hash = __commonJS({
-  "shared/hash.js"(exports2, module2) {
+  "../shared/hash.js"(exports2, module2) {
     "use strict";
     init_timers();
     init_node_globals();
@@ -713,9 +713,9 @@ var require_hash = __commonJS({
   }
 });
 
-// sktorrent/src/crypto.js
+// src/crypto.js
 var require_crypto = __commonJS({
-  "sktorrent/src/crypto.js"(exports2, module2) {
+  "src/crypto.js"(exports2, module2) {
     "use strict";
     init_timers();
     init_node_globals();
@@ -747,9 +747,9 @@ var require_crypto = __commonJS({
   }
 });
 
-// ../sktorrent-realdebrid-docker/lib/util.js
+// ../../sktorrent-realdebrid-docker/lib/util.js
 var require_util = __commonJS({
-  "../sktorrent-realdebrid-docker/lib/util.js"(exports2, module2) {
+  "../../sktorrent-realdebrid-docker/lib/util.js"(exports2, module2) {
     init_timers();
     init_node_globals();
     var crypto2 = require_crypto();
@@ -804,9 +804,9 @@ var require_util = __commonJS({
   }
 });
 
-// ../sktorrent-realdebrid-docker/lib/matching.js
+// ../../sktorrent-realdebrid-docker/lib/matching.js
 var require_matching = __commonJS({
-  "../sktorrent-realdebrid-docker/lib/matching.js"(exports2, module2) {
+  "../../sktorrent-realdebrid-docker/lib/matching.js"(exports2, module2) {
     init_timers();
     init_node_globals();
     var { removeDiacritics, isVideo, isSample, basename, normalizeQuery } = require_util();
@@ -854,7 +854,8 @@ var require_matching = __commonJS({
     }
     var BARE_EP = /(?<![a-z0-9])E\d{2,3}(?![a-z0-9])/i;
     var BARE_EP_G = /(?<![a-z0-9])E(\d{2,3})(?![a-z0-9])/gi;
-    var bareEpisodes = (name) => /E\d{2}\s*-\s*E?\d{2}/i.test(String(name || "")) ? [] : [...String(name || "").matchAll(BARE_EP_G)].map((m) => parseInt(m[1], 10));
+    var EP_RANGE = /E\d{2,3}\s*-\s*E?\d{2,3}/i;
+    var bareEpisodes = (name) => EP_RANGE.test(String(name || "")) ? [] : [...String(name || "").matchAll(BARE_EP_G)].map((m) => parseInt(m[1], 10));
     var ABS_RANGE = /(?<![a-z\d.])(\d{1,3})\s*[-–]\s*(\d{2,3})(?![\d.]|\s*\.?\s*(?:seri|season|sezon|rada|film|movie|dil|diel|cast|epizod|p\b))/gi;
     function absoluteRange(name) {
       const n = removeDiacritics(String(name || ""));
@@ -890,7 +891,7 @@ var require_matching = __commonJS({
       const hasAnyEpisode = (name) => {
         if (new RegExp(`(?<![a-z0-9])S0*${season}\\s?E\\d{1,3}`, "i").test(name)) return true;
         if (/(?<![\dx])\d{1,2}x\d{2,3}(?![\dp])/i.test(name)) return true;
-        if (BARE_EP.test(name) && !/E\d{2}\s*-\s*E?\d{2}/i.test(name)) return true;
+        if (BARE_EP.test(name) && !EP_RANGE.test(name)) return true;
         if (anyDilRe.test(removeDiacritics(name))) return true;
         return false;
       };
@@ -900,10 +901,11 @@ var require_matching = __commonJS({
         const s = m[1] !== void 0 ? parseInt(m[1]) : null;
         return { season: s, from: parseInt(m[2]), to: parseInt(m[3]) };
       };
+      const rangeSeasonOk = (name, r) => r.season !== null ? r.season === season : dilSeasonOk(name);
       const isBatchSeason = (name) => {
         const r = episodeRange(name);
         if (r) {
-          if (r.season !== null && r.season !== season) return false;
+          if (!rangeSeasonOk(name, r)) return false;
           return episode >= r.from && episode <= r.to;
         }
         const multi = seasonSet(name);
@@ -913,6 +915,8 @@ var require_matching = __commonJS({
         const hasSe = new RegExp(`(?<![A-Z0-9])${seTag}(?!\\d)`).test(up) || new RegExp(`(^|\\W)${sn}\\s*\\.?\\s*s[eé]ri[ea]`, "i").test(name) || new RegExp(`s[eé]ri[ea][\\s._]*${sn}(\\W|$)`, "i").test(name) || new RegExp(`(^|\\W)${sn}\\s*\\.?\\s*serie`, "i").test(norm) || new RegExp(`(season|sezona)[\\s._]*0*${sn}(\\W|$)`, "i").test(norm);
         if (hasSe && !hasAnyEpisode(name)) return true;
         if (KOMPLET_RE.test(norm) && !hasAnyEpisode(name)) {
+          const ab = absoluteRange(name);
+          if (ab) return season === 1 && ab.from === 1 && episode <= ab.to;
           const ss = seasonMarkers(name);
           if (ss.size === 0 || ss.size === 1 && ss.has(season)) return true;
         }
@@ -945,6 +949,10 @@ var require_matching = __commonJS({
         const r = episodeRange(name);
         if (r) {
           if (r.season !== null && r.season !== season) return `jiná sezóna (S${pad(r.season)})`;
+          if (!rangeSeasonOk(name, r)) {
+            const ss = [...seasonMarkers(name)].sort((a, b) => a - b);
+            return ss.length ? `jiná sezóna (${ss.map((x2) => `S${pad(x2)}`).join(",")})` : `jiné díly (E${pad(r.from)}-E${pad(r.to)}, absolutní číslování)`;
+          }
           return `balík bez naší epizody (E${pad(r.from)}-E${pad(r.to)})`;
         }
         const se = name.match(/(?<![a-z0-9])S(\d{1,2})\s?E(\d{1,3})(?!\d)/i);
@@ -1413,9 +1421,9 @@ var require_matching = __commonJS({
   }
 });
 
-// ../sktorrent-realdebrid-docker/lib/meta.js
+// ../../sktorrent-realdebrid-docker/lib/meta.js
 var require_meta = __commonJS({
-  "../sktorrent-realdebrid-docker/lib/meta.js"(exports2, module2) {
+  "../../sktorrent-realdebrid-docker/lib/meta.js"(exports2, module2) {
     init_timers();
     init_node_globals();
     var axios = require_axios();
@@ -1520,9 +1528,9 @@ var require_meta = __commonJS({
   }
 });
 
-// ../sktorrent-realdebrid-docker/lib/csfd.js
+// ../../sktorrent-realdebrid-docker/lib/csfd.js
 var require_csfd = __commonJS({
-  "../sktorrent-realdebrid-docker/lib/csfd.js"(exports2, module2) {
+  "../../sktorrent-realdebrid-docker/lib/csfd.js"(exports2, module2) {
     init_timers();
     init_node_globals();
     var axios = require_axios();
@@ -1534,14 +1542,30 @@ var require_csfd = __commonJS({
     var EN_COUNTRY = /^(USA|Spojené státy|Velká Británie|Spojené království|Kanada|Austrálie|Irsko|Nový Zéland)$/i;
     var CZ_COUNTRY = /^(Česko|Česká republika|Československo)$/i;
     var SK_COUNTRY = /^Slovensko$/i;
+    var NAMED_ENT = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">", nbsp: " " };
+    function decodeEntities(s) {
+      if (typeof s !== "string" || !s.includes("&")) return s;
+      return s.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]+));/gi, (m, dec, hex, name) => {
+        if (name) return NAMED_ENT[name.toLowerCase()] ?? m;
+        const cp = dec ? parseInt(dec, 10) : parseInt(hex, 16);
+        return cp > 0 && cp <= 1114111 ? String.fromCodePoint(cp) : m;
+      });
+    }
+    var decodeTitles = (o) => {
+      if (!o || typeof o !== "object") return o;
+      const r = { ...o };
+      for (const k of ["title", "original", "en", "cz", "sk"]) if (typeof r[k] === "string") r[k] = decodeEntities(r[k]);
+      for (const k of ["alt", "all"]) if (Array.isArray(r[k])) r[k] = [...new Set(r[k].map(decodeEntities))];
+      return r;
+    };
     function parseCsfdId(id) {
       const m = String(id || "").match(/^csfd:(\d{1,9})(?::(\d{1,4}):(\d{1,5}))?$/);
       if (!m) return null;
       return { csfdId: parseInt(m[1], 10), season: m[2] !== void 0 ? parseInt(m[2], 10) : void 0, episode: m[3] !== void 0 ? parseInt(m[3], 10) : void 0 };
     }
     function titlesFromMeta(meta, csfdId) {
-      const cz = String(meta?.name || "").trim();
-      const others = (Array.isArray(meta?.titlesOther) ? meta.titlesOther : []).map((t) => typeof t === "string" ? { country: null, title: t } : t).filter((t) => t && typeof t.title === "string" && t.title.trim()).map((t) => ({ country: t.country ? String(t.country).trim() : null, title: t.title.trim() }));
+      const cz = decodeEntities(String(meta?.name || "")).trim();
+      const others = (Array.isArray(meta?.titlesOther) ? meta.titlesOther : []).map((t) => typeof t === "string" ? { country: null, title: t } : t).filter((t) => t && typeof t.title === "string" && t.title.trim()).map((t) => ({ country: t.country ? String(t.country).trim() : null, title: decodeEntities(t.title).trim() }));
       const sk = others.find((t) => t.country && SK_COUNTRY.test(t.country))?.title || "";
       const en = others.find((t) => t.country && EN_COUNTRY.test(t.country))?.title || others.find((t) => t.country && !CZ_COUNTRY.test(t.country) && !SK_COUNTRY.test(t.country) && latinName(t.title))?.title || "";
       const year = String(meta?.year || meta?.releaseInfo || "").match(/\d{4}/)?.[0] || "";
@@ -1568,7 +1592,7 @@ var require_csfd = __commonJS({
       const t = type === "series" ? "series" : "movie";
       const ck = `${t}|${csfdId}`;
       const c = csfdCache.get(ck);
-      if (c) return c;
+      if (c) return decodeTitles(c);
       const bases = [...new Set([INTERNAL, PUBLIC2].filter(Boolean))];
       if (!bases.length) {
         console.log("[ČSFD] Chybí CSFD_URL i CSFD_PUBLIC_URL — tituly csfd: nejde hledat");
@@ -1605,7 +1629,7 @@ var require_csfd = __commonJS({
             validateStatus: (s) => s === 200 || s === 404
           });
           if (r.status === 404 || !r.data?.found || !r.data?.csfdId) return { none: true };
-          return { csfdId: Number(r.data.csfdId), title: String(r.data.title || "").trim(), year: r.data.year || null };
+          return { csfdId: Number(r.data.csfdId), title: decodeEntities(String(r.data.title || "")).trim(), year: r.data.year || null };
         } catch (e) {
           console.error(`[ČSFD] ${base}/rating/${imdbId}: ${e.response?.status || e.code || e.message}`);
         }
@@ -1618,7 +1642,7 @@ var require_csfd = __commonJS({
       const t = type === "series" ? "series" : "movie";
       const ck = `imdb|${t}|${imdbId}`;
       const c = csfdCache.get(ck);
-      if (c) return c.none ? null : c;
+      if (c) return c.none ? null : decodeTitles(c);
       let p = imdbInflight.get(ck);
       if (!p) {
         p = fetchImdb(t, imdbId).then((v) => {
@@ -1630,13 +1654,13 @@ var require_csfd = __commonJS({
       }
       return Promise.race([p, new Promise((r) => _setTimeout(() => r(null), waitMs).unref())]);
     }
-    module2.exports = { parseCsfdId, titlesFromMeta, getCsfdTitle, getCsfdForImdb };
+    module2.exports = { parseCsfdId, titlesFromMeta, getCsfdTitle, getCsfdForImdb, decodeEntities };
   }
 });
 
-// sktorrent/src/https.js
+// src/https.js
 var require_https = __commonJS({
-  "sktorrent/src/https.js"(exports2, module2) {
+  "src/https.js"(exports2, module2) {
     "use strict";
     init_timers();
     init_node_globals();
@@ -1651,9 +1675,9 @@ var require_https = __commonJS({
   }
 });
 
-// ../sktorrent-realdebrid-docker/lib/skt.js
+// ../../sktorrent-realdebrid-docker/lib/skt.js
 var require_skt = __commonJS({
-  "../sktorrent-realdebrid-docker/lib/skt.js"(exports2, module2) {
+  "../../sktorrent-realdebrid-docker/lib/skt.js"(exports2, module2) {
     init_timers();
     init_node_globals();
     var https = require_https();
@@ -2068,9 +2092,9 @@ var require_skt = __commonJS({
   }
 });
 
-// ../sktorrent-realdebrid-docker/lib/search.js
+// ../../sktorrent-realdebrid-docker/lib/search.js
 var require_search = __commonJS({
-  "../sktorrent-realdebrid-docker/lib/search.js"(exports2, module2) {
+  "../../sktorrent-realdebrid-docker/lib/search.js"(exports2, module2) {
     init_timers();
     init_node_globals();
     var { searchSKTPage, isPaused, pauseKind, breakerOpen, getTorrentCsfd, hasDetail, cachedCsfd, filterLikeSKT } = require_skt();
@@ -2525,9 +2549,9 @@ var require_search = __commonJS({
   }
 });
 
-// ../sktorrent-realdebrid-docker/lib/rd.js
+// ../../sktorrent-realdebrid-docker/lib/rd.js
 var require_rd = __commonJS({
-  "../sktorrent-realdebrid-docker/lib/rd.js"(exports2, module2) {
+  "../../sktorrent-realdebrid-docker/lib/rd.js"(exports2, module2) {
     init_timers();
     init_node_globals();
     var axios = require_axios();
@@ -2736,9 +2760,9 @@ var require_rd = __commonJS({
   }
 });
 
-// ../sktorrent-realdebrid-docker/lib/streams.js
+// ../../sktorrent-realdebrid-docker/lib/streams.js
 var require_streams = __commonJS({
-  "../sktorrent-realdebrid-docker/lib/streams.js"(exports2, module2) {
+  "../../sktorrent-realdebrid-docker/lib/streams.js"(exports2, module2) {
     init_timers();
     init_node_globals();
     var isDead = (t, cached) => Number(t?.seeds) === 0 && cached !== true;
@@ -2784,9 +2808,9 @@ var require_streams = __commonJS({
   }
 });
 
-// ../sktorrent-realdebrid-docker/lib/tb.js
+// ../../sktorrent-realdebrid-docker/lib/tb.js
 var require_tb = __commonJS({
-  "../sktorrent-realdebrid-docker/lib/tb.js"(exports2, module2) {
+  "../../sktorrent-realdebrid-docker/lib/tb.js"(exports2, module2) {
     init_timers();
     init_node_globals();
     var axios = require_axios();
@@ -3043,9 +3067,9 @@ var require_tb = __commonJS({
   }
 });
 
-// ../sktorrent-realdebrid-docker/lib/debrid.js
+// ../../sktorrent-realdebrid-docker/lib/debrid.js
 var require_debrid = __commonJS({
-  "../sktorrent-realdebrid-docker/lib/debrid.js"(exports2, module2) {
+  "../../sktorrent-realdebrid-docker/lib/debrid.js"(exports2, module2) {
     init_timers();
     init_node_globals();
     var rd = require_rd();
@@ -3061,9 +3085,9 @@ var require_debrid = __commonJS({
   }
 });
 
-// sktorrent/src/archive.js
+// src/archive.js
 var require_archive = __commonJS({
-  "sktorrent/src/archive.js"(exports2, module2) {
+  "src/archive.js"(exports2, module2) {
     "use strict";
     init_timers();
     init_node_globals();
@@ -3084,9 +3108,9 @@ var require_archive = __commonJS({
   }
 });
 
-// ../sktorrent-realdebrid-docker/lib/handlers.js
+// ../../sktorrent-realdebrid-docker/lib/handlers.js
 var require_handlers = __commonJS({
-  "../sktorrent-realdebrid-docker/lib/handlers.js"(exports2, module2) {
+  "../../sktorrent-realdebrid-docker/lib/handlers.js"(exports2, module2) {
     init_timers();
     init_node_globals();
     var { getTitle } = require_meta();
@@ -3413,7 +3437,7 @@ ${providerLine(p, cached)}${note ? "\n" + note : ""}${dead}`,
   }
 });
 
-// sktorrent/src/plugin.js
+// src/plugin.js
 init_timers();
 init_node_globals();
 var H = require_handlers();
@@ -3421,8 +3445,8 @@ var { activeProviders, rdVerify, tbVerify } = require_debrid();
 var { sktLogin } = require_skt();
 var archive = require_archive();
 var { sha256hex } = require_hash();
-var VERSION = "1.0.3";
-var ADDON_VERSION = true ? "3.10.3" : "dev";
+var VERSION = "1.0.4";
+var ADDON_VERSION = true ? "3.10.4" : "dev";
 var ARCHIVE_URL = true ? "" : "";
 var PUBLIC = "https://raw.githubusercontent.com/david325345/sktorrent-realdebrid-docker/main/public/";
 function onSettings() {
