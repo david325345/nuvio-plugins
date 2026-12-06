@@ -1,5 +1,5 @@
-// CzechShare 1.1.4 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.17.0 (a4dd8af, parser 4b1f2b8d296c).
+// CzechShare 1.1.5 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.19.0 (c666490, parser c4757412a8e0).
 "use strict";
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res) => function __init() {
@@ -245,7 +245,7 @@ var require_matcher = __commonJS({
       const m = s.split(/\s*[:]\s+|\s+[-–—]\s+/)[0].trim();
       return m && m.length >= 3 && m !== s ? m : null;
     }
-    function titleMatches(fileName, name, others, year) {
+    function titleMatches(fileName, name, others, year, maxYear = year ? year + 1 : null) {
       const ft = fileTokens(fileName);
       const nt = nameTokens(name);
       if (!nt.length || !ft.length) return false;
@@ -268,6 +268,20 @@ var require_matcher = __commonJS({
       const words = prefix.filter((t) => !PREFIX_OK.test(t) && !ROMAN_ANY.test(t) && !PREFIX_NOISE.has(t));
       if (!words.length) return true;
       if (words.length === 1 && !PREFIX_BAD.has(words[0]) && !PREPOSITIONS.has(nt[0])) return true;
+      const years = year ? fileYears(fileName, { noRanges: true }) : [];
+      if (year && nt.length >= 2 && years.includes(year)) {
+        const par = /[(\[]([^()[\]]+)[)\]]/g;
+        let p;
+        while (p = par.exec(fileName)) if (nameTokens(p[1]).join(" ") === nt.join(" ")) return true;
+      }
+      if (year && nt.length >= 2 && !PREPOSITIONS.has(nt[0]) && years.length && years.every((y) => y === year)) {
+        const ft2 = tokens(fileName);
+        for (let i = 1; i + nt.length < ft2.length; i++) {
+          if (ft2[i + nt.length] !== String(year)) continue;
+          if (nt.every((t, k) => ft2[i + k] === t)) return true;
+        }
+      }
+      if (year && years.length && !years.some((y) => y >= year - 1 && y <= (maxYear || year + 1))) return false;
       const raw = stripLeadingGroups(fileName);
       const mark = raw.match(/(?:^|[\s._\-[(])(s\d{1,2}\s?e\d{1,4}|\d{1,2}x\d{1,4})(?=$|[\s._\-\])])/i);
       const markAt = mark && /\p{L}/u.test(raw.slice(0, mark.index)) ? mark.index : Infinity;
@@ -295,7 +309,8 @@ var require_matcher = __commonJS({
       const re = /(?:^|[^0-9x])((?:19|20)\d{2})(?![0-9]|p\b|x\d)/gi;
       let m;
       let s = String(fileName).replace(/\[[0-9A-F]{8}\]/gi, " ");
-      if (noRanges) s = s.replace(/(?<![0-9])[12]\d{3}\s*[-–]\s*[12]\d{3}(?![0-9])/g, " ");
+      s = s.replace(/([\s.\-[_])(\p{Lu}\p{Ll}\p{L}*)(?:19|20)\d{2}(\]?(?:\.[A-Za-z0-9]{2,4})?)\s*$/u, "$1$2$3");
+      if (noRanges) s = s.replace(/(?<![0-9])[12]\d{3}[\s._]*[-–][\s._]*(?:\p{L}+[\s._]+)?[12]\d{3}(?![0-9])/gu, " ");
       while (m = re.exec(s)) {
         const y = parseInt(m[1], 10);
         if (y >= 1920 && y <= 2035) out.push(y);
@@ -637,14 +652,15 @@ var require_matcher = __commonJS({
       const compact = head.join("");
       const digits = (s) => s.replace(/[^0-9]/g, "");
       for (const name of names) {
-        const nc = tokens(name).join("");
+        const nt = normalize(name).split(" ").filter(Boolean);
+        const nc = nt.join("");
         if (nc.length < 4) continue;
         const same = compact === nc;
         const near = !same && nc.length >= 9 && compact.slice(0, 3) === nc.slice(0, 3) && digits(compact) === digits(nc) && levOne(compact, nc);
         const ck = (t) => t.replace(/c/g, "k").replace(/w/g, "v");
         const swap = !same && !near && nc.length >= 5 && compact.length === nc.length && compact !== nc && ck(compact) === ck(nc) && levOne(compact, nc);
         const lv = (t) => t.replace(/ou/g, "o").replace(/uu/g, "u").replace(/oo/g, "o");
-        const romaji = !same && !near && !swap && anime && nc.length >= 15 && (lv(compact) === lv(nc) || lv(woJoin(head)) === lv(woJoin(tokens(name))));
+        const romaji = !same && !near && !swap && anime && nc.length >= 15 && (lv(compact) === lv(nc) || lv(woJoin(head)) === lv(woJoin(nt)));
         if (!same && !near && !swap && !romaji) continue;
         const text = [name, ...years, ...ft.slice(mk)].join(" ");
         return { name, text, how: same ? "spojený" : romaji ? "přepis" : "překlep" };
@@ -1846,10 +1862,10 @@ ${cfg.fs_password}`);
     };
     async function sameNameShows(info, userTmdbKey) {
       if (!info || info.media !== "tv" || !info.tmdbId || !info.year) return null;
-      const key = `sn3:${info.tmdbId}`;
+      const key = `sn4:${info.tmdbId}`;
       const hit = tmdbCache.get(key);
       if (hit !== void 0) return hit;
-      const ours = new Set([info.en, info.original, info.cz].filter(Boolean).map((t) => M.tokens(t).join(" ")).filter(Boolean));
+      const ours = new Set([info.en, info.original, info.cz].filter(Boolean).map((t) => M.nameTokens(t).join(" ")).filter(Boolean));
       const query = info.en || (M.isLatin(info.original) ? info.original : null);
       if (!query || !ours.size) return null;
       return once(key, async () => {
@@ -1874,7 +1890,7 @@ ${cfg.fs_password}`);
               if ((r.vote_count || 0) < 10) continue;
               const y = parseInt(String(r.first_air_date || "").slice(0, 4), 10);
               if (!y || Math.abs(y - info.year) <= 1) continue;
-              const same = [r.name, r.original_name].filter(Boolean).some((t) => ours.has(M.tokens(t).join(" ")));
+              const same = [r.name, r.original_name].filter(Boolean).some((t) => ours.has(M.nameTokens(t).join(" ")));
               if (!same) continue;
               const n = csName ? [r.name, r.original_name, csName.get(r.id)].filter(Boolean).map((t) => M.tokens(t).join(" ")).filter(Boolean) : null;
               const prev = out.find((o) => o.y === y);
@@ -1934,6 +1950,42 @@ ${cfg.fs_password}`);
       const base = m[1].trim();
       if (!(n >= 2) || M.nameTokens(base).join("").length < 5) return null;
       return { base, season: n };
+    }
+    async function shadowedShorts(info, shorts, userTmdbKey) {
+      if (!info || info.media !== "tv" || !info.tmdbId) return [];
+      const want = [...new Set(shorts.map((t) => M.nameTokens(t).join(" ")).filter(Boolean))].slice(0, 3);
+      if (!want.length) return [];
+      const key = `shd1:${info.tmdbId}`;
+      const hit = tmdbCache.get(key);
+      if (hit !== void 0) return hit || [];
+      return once(key, async () => {
+        const keys = [...new Set([String(userTmdbKey || "").trim(), TMDB_API_KEY2].filter(Boolean))];
+        for (const k of keys) {
+          try {
+            const out = [];
+            for (const w of want) {
+              const d = await tmdbGet(`/search/tv?query=${encodeURIComponent(w)}&language=cs-CZ`, k);
+              const other = (d && d.results || []).some((r) => r.id !== info.tmdbId && (r.vote_count || 0) >= 10 && [r.name, r.original_name].filter(Boolean).some((t) => M.nameTokens(t).join(" ") === w));
+              if (other) out.push(w);
+            }
+            tmdbCache.set(key, out, 30 * 24 * H);
+            return out;
+          } catch (e) {
+            dbg(`TMDB zkrácený název ${info.tmdbId}: ${e.message}`);
+            if (!e.auth) break;
+          }
+        }
+        tmdbCache.set(key, null, 24 * H);
+        return [];
+      });
+    }
+    function shadowOk(f, n, plan) {
+      if (plan.year && M.fileYears(f.name, { noRanges: true }).includes(plan.year)) return true;
+      const hit = M.afterName(f.name, n.text);
+      if (!hit || !hit.rest.length) return false;
+      const st2 = M.nameTokens(n.text);
+      const next = new Set(plan.names.map((x) => M.nameTokens(x.full || x.text)).filter((t) => t.length > st2.length && st2.every((w, i) => t[i] === w)).map((t) => t[st2.length]));
+      return next.has(hit.rest[0]);
     }
     function seasonBaseNames(names) {
       const have = new Set(names.map((n) => M.nameTokens(n.text).join(" ")));
@@ -2081,12 +2133,15 @@ ${cfg.fs_password}`);
       if (!names.length) return null;
       if (rs && type === "series") names.push(...seasonBaseNames(names));
       const allow = new Set(names.flatMap((n) => M.nameTokens(n.full || n.text)));
+      const shadowedP = type === "series" && info && info.media === "tv" && names.some((n) => n.short) ? shadowedShorts(info, names.filter((n) => n.short).map((n) => n.text), cfg.tmdb_api_key).catch(() => []) : null;
       return {
         type,
         id,
         isAnime,
         names,
         allow,
+        shadowed: null,
+        shadowedP,
         runtime: info && info.runtime || null,
         epRuntime: null,
         epRuntimeP,
@@ -2162,17 +2217,26 @@ ${cfg.fs_password}`);
       const seen = /* @__PURE__ */ new Set();
       return [dedupe(w1, seen).slice(0, 8), dedupe(w2, seen).slice(0, 10)];
     }
-    async function runQueries(cfg, queries, { ws = true, hs = true, fs = true, budgetMs = 4e3 } = {}) {
+    var wsBadStreak = 0;
+    var wsDownUntil = 0;
+    var wsDown = () => Date.now() < wsDownUntil;
+    var hsBadStreak = 0;
+    var hsSlowUntil = 0;
+    var hsSlow = () => Date.now() < hsSlowUntil;
+    async function runQueries(cfg, queries, { ws = true, hs = true, fs = true, budgetMs = 4e3, wsBudgetMs = null, hsBudgetMs = null } = {}) {
       const out = /* @__PURE__ */ new Map();
       const deadline = Date.now() + budgetMs;
+      const wsDeadline = wsBudgetMs ? Date.now() + Math.min(wsBudgetMs, budgetMs) : deadline;
+      const hsDeadline = hsBudgetMs ? Date.now() + Math.min(hsBudgetMs, budgetMs) : deadline;
       let degraded = false, done = false;
       const finished = { WS: false, HS: false, FS: false }, okCount = { WS: 0, HS: 0, FS: 0 }, errCount = { WS: 0, HS: 0, FS: 0 }, lastErr = { WS: "", HS: "", FS: "" };
       const authFail = { WS: false, FS: false };
-      const muted = { WS: () => false, HS: () => Date.now() < hsDownUntil, FS: () => Date.now() < fsDownUntil };
+      const muted = { WS: () => Date.now() < wsDownUntil, HS: () => Date.now() < hsDownUntil || Date.now() < hsSlowUntil, FS: () => Date.now() < fsDownUntil };
       const pool = async (n, search, label) => {
         let i = 0;
+        const until = label === "WS" ? wsDeadline : label === "HS" ? hsDeadline : deadline;
         const worker = async () => {
-          while (i < queries.length && Date.now() < deadline && !done) {
+          while (i < queries.length && Date.now() < until && !done) {
             const { q, limit } = queries[i++];
             try {
               const files = await search(q, limit);
@@ -2194,9 +2258,11 @@ ${cfg.fs_password}`);
         await Promise.all(Array.from({ length: Math.min(n, queries.length) }, worker));
         finished[label] = true;
       };
+      const wsPool = ws && hasWs(cfg) ? pool(4, async (q, limit) => (await withToken(cfg, (t) => wsSearch(t, q, limit))).files, "WS") : null;
+      const capped = (p, until) => Promise.race([p, new Promise((r) => _setTimeout(r, Math.max(0, until - Date.now())).unref())]);
       const all = Promise.all([
-        ws && hasWs(cfg) ? pool(4, async (q, limit) => (await withToken(cfg, (t) => wsSearch(t, q, limit))).files, "WS") : null,
-        hs && hsOn(cfg) ? pool(3, (q, limit) => hsSearch(q, limit), "HS") : null,
+        wsPool && wsBudgetMs ? capped(wsPool, wsDeadline) : wsPool,
+        hs && hsOn(cfg) ? hsBudgetMs ? capped(pool(3, (q, limit) => hsSearch(q, limit), "HS"), hsDeadline) : pool(3, (q, limit) => hsSearch(q, limit), "HS") : null,
         fs && hasFs(cfg) ? pool(3, (q) => fsSearch(cfg, q, 200), "FS") : null
       ]);
       const timedOut = await Promise.race([all.then(() => false), new Promise((r) => _setTimeout(() => r(true), budgetMs).unref())]);
@@ -2217,6 +2283,7 @@ ${cfg.fs_password}`);
         dead,
         deg,
         wsFailed: !!(ws && hasWs(cfg) && errCount.WS && !okCount.WS && !authFail.WS),
+        wsAuthFail: authFail.WS,
         // vypršel čas a neprošel ani jeden dotaz (poskytovatel "visí" – typicky v celou hodinu)
         wsTimedOut: !!(ws && hasWs(cfg) && !finished.WS && !okCount.WS),
         hsTimedOut: !!(hs && hsOn(cfg) && !finished.HS && !okCount.HS && Date.now() >= hsDownUntil),
@@ -2225,7 +2292,8 @@ ${cfg.fs_password}`);
       };
     }
     function nameOk(fileName, n, plan) {
-      if (!M.titleMatches(fileName, n.text, plan && plan.names.map((x) => x.text), plan && plan.year)) return false;
+      const maxYear = plan && plan.year ? plan.year + (plan.type === "series" ? (plan.season || 1) + 2 : 1) : null;
+      if (!M.titleMatches(fileName, n.text, plan && plan.names.map((x) => x.text), plan && plan.year, maxYear)) return false;
       if (n.short && M.shortNameIsNoise(fileName, n.text, n.full)) return false;
       if (plan && M.subtitleNoise(fileName, n.text, plan.allow, plan.type === "movie" ? "movie" : "series") && !originalTitleWord(fileName, n, plan)) return false;
       if (plan && M.spinoffAbbrev(fileName, n.text, plan.allow)) return false;
@@ -2426,9 +2494,14 @@ ${cfg.fs_password}`);
         const ss = seasonSuffix(m.text, plan);
         return !(ss && M.nameTokens(ss.base).join(" ") === tk[i].join(" "));
       });
+      const shadowed = plan.shadowed && plan.shadowed.length ? new Set(plan.shadowed) : null;
       for (let i = 0; i < okNames.length; i++) {
         const n = okNames[i];
         if (longerHit(i)) continue;
+        if (n.short && shadowed && shadowed.has(tk[i].join(" ")) && !shadowOk(f, n, plan)) {
+          if (!seen) reason = "jiný seriál (kratší název)";
+          continue;
+        }
         const hit = M.afterName(f.name, n.text);
         const seq = hit ? M.sequelSeason(hit.rest) : null;
         const rest = hit ? seq ? hit.rest.slice(1) : hit.rest : void 0;
@@ -2687,7 +2760,8 @@ ${cfg.fs_password}`);
         const typo = live().filter((it) => lenOf(it) && why(it) === "zkomolený název (překlep)");
         if (typo.length) {
           const exact = live().filter((it) => lenOf(it) && !/^zkomolen/.test(why(it))).map(lenOf);
-          const ref = exact.length ? median(exact) : plan.epRuntime ? plan.epRuntime * 60 : null;
+          const twin = plan.year && !plan.isAnime && plan.epRuntime && sameNameOf(plan).others.length;
+          const ref = twin ? plan.epRuntime * 60 : exact.length ? median(exact) : plan.epRuntime ? plan.epRuntime * 60 : null;
           for (const it of typo) {
             if (ref && !near(lenOf(it), ref, 0.15)) bad.set(it.f.ident, `zkomolený název, délka nesedí (${Math.round(lenOf(it) / 60)} min)`);
           }
@@ -2706,9 +2780,18 @@ ${cfg.fs_password}`);
             const isOurs = (it) => M.fileYears(it.f.name).includes(plan.year);
             const oursLen = withLen.filter(isOurs).map(lenOf);
             const anchored = oursLen.length >= 2;
-            const ref = median(anchored ? oursLen : withLen.map(lenOf));
-            const odd = withLen.filter((it) => !isOurs(it) && !near(lenOf(it), ref, 0.15) && !M.episodeRange(it.f.name));
-            if (anchored || odd.length <= withLen.length / 3) {
+            let ref = median(anchored ? oursLen : withLen.map(lenOf));
+            const oddBy = (r) => withLen.filter((it) => !isOurs(it) && !near(lenOf(it), r, 0.15) && !M.episodeRange(it.f.name));
+            let odd = oddBy(ref);
+            const tmdbRef = plan.epRuntime ? plan.epRuntime * 60 : null;
+            let byTmdb = false;
+            const offMedian = withLen.filter((it) => !near(lenOf(it), ref, 0.15)).length;
+            if (!anchored && tmdbRef && offMedian > withLen.length / 3 && !near(ref, tmdbRef, 0.3)) {
+              ref = tmdbRef;
+              odd = oddBy(ref);
+              byTmdb = true;
+            }
+            if (anchored || byTmdb || odd.length <= withLen.length / 3) {
               for (const it of odd) {
                 bad.set(it.f.ident, `délka nesedí na náš seriál (${Math.round(lenOf(it) / 60)} min, díl ${Math.round(ref / 60)} min)`);
               }
@@ -2894,9 +2977,12 @@ ${cfg.fs_password}`);
           return { plan: null, items: [], queries: 0, ms: Date.now() - t0 };
         }
         const [w1, w2] = buildQueries(plan);
-        const r1 = await runQueries(cfg, w1, { budgetMs: 4e3 });
+        const wsProbe = hasWs(cfg) && wsDown(), hsProbe = hsOn(cfg) && hsSlow();
+        const r1 = await runQueries(cfg, w1, { budgetMs: 4e3, wsBudgetMs: wsProbe ? 1500 : null, hsBudgetMs: hsProbe ? 1500 : null });
         const deg = { ...r1.deg };
-        const wsAgain = r1.wsFailed || r1.wsTimedOut, hsAgain = r1.hsTimedOut, fsAgain = r1.fsFailed || r1.fsTimedOut;
+        if (wsProbe) deg.wsProbe = r1.dead.ws ? "selhalo" : "ok";
+        if (hsProbe) deg.hsProbe = r1.dead.hs ? "selhalo" : "ok";
+        const wsAgain = !wsProbe && (r1.wsFailed || r1.wsTimedOut), hsAgain = !hsProbe && r1.hsTimedOut, fsAgain = r1.fsFailed || r1.fsTimedOut;
         if (wsAgain || hsAgain || fsAgain) {
           const failed = r1.wsFailed || r1.fsFailed, slow = r1.wsTimedOut || r1.hsTimedOut || r1.fsTimedOut;
           log(`  🔁 ${[wsAgain && "Webshare", hsAgain && "Hellspy", fsAgain && "Fastshare"].filter(Boolean).join(" + ")}: první vlna ${failed ? "selhala" : "nestihla"} – opakuji`);
@@ -2916,6 +3002,30 @@ ${cfg.fs_password}`);
             if (!rr.dead.fs) r1.dead.fs = false;
           }
         }
+        if (hsOn(cfg)) {
+          if (!r1.dead.hs) {
+            if (hsSlowUntil) log("  ✅ Hellspy zase odpovídá");
+            hsBadStreak = 0;
+            hsSlowUntil = 0;
+          } else if (hsProbe || deg.hsRetry === "selhalo") {
+            if (++hsBadStreak >= 2) {
+              if (!hsSlow()) log("  ⚠️ Hellspy neodpovídá ani po opakování – 1 min jen krátká sonda");
+              hsSlowUntil = Date.now() + 60 * 1e3;
+            }
+          }
+        }
+        if (hasWs(cfg) && !r1.wsAuthFail) {
+          if (!r1.dead.ws) {
+            if (wsDownUntil) log("  ✅ Webshare zase odpovídá");
+            wsBadStreak = 0;
+            wsDownUntil = 0;
+          } else if (wsProbe || deg.wsRetry === "selhalo") {
+            if (++wsBadStreak >= 2) {
+              if (!wsDown()) log("  ⚠️ Webshare neodpovídá ani po opakování – 1 min jen krátká sonda");
+              wsDownUntil = Date.now() + 60 * 1e3;
+            }
+          }
+        }
         if (plan.sameNameP) {
           plan.sameName = await Promise.race([plan.sameNameP, new Promise((r) => _setTimeout(() => r(null), 1500).unref())]);
           plan.sameNameP = null;
@@ -2923,6 +3033,10 @@ ${cfg.fs_password}`);
         if (plan.collP) {
           plan.coll = await Promise.race([plan.collP, new Promise((r) => _setTimeout(() => r(null), 1500).unref())]);
           plan.collP = null;
+        }
+        if (plan.shadowedP) {
+          plan.shadowed = await Promise.race([plan.shadowedP, new Promise((r) => _setTimeout(() => r(null), 1500).unref())]);
+          plan.shadowedP = null;
         }
         const files = r1.files;
         let degraded = r1.degraded;
@@ -3017,6 +3131,7 @@ ${cfg.fs_password}`);
         runtime: plan.runtime,
         epRuntime: plan.epRuntime || void 0,
         sameName: plan.sameName && plan.sameName.length ? plan.sameName : void 0,
+        shadowed: plan.shadowed && plan.shadowed.length ? plan.shadowed : void 0,
         coll: plan.coll || void 0,
         olderSame: plan.olderSame || void 0,
         deg: deg && Object.keys(deg).length ? deg : void 0,
@@ -3547,6 +3662,10 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
       animeIdParts,
       seasonBaseNames,
       seasonSuffix,
+      shadowedShorts,
+      shadowOk,
+      wsDown,
+      hsSlow,
       decodeEntities,
       bonusWord,
       sameNameVerdict,
@@ -3612,8 +3731,8 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
 // czechshare/src/plugin.js
 init_timers();
 var E = require_engine();
-var VERSION = "1.1.4";
-var ENGINE_VERSION = true ? "8.17.0" : "dev";
+var VERSION = "1.1.5";
+var ENGINE_VERSION = true ? "8.19.0" : "dev";
 var ASSETS = "https://raw.githubusercontent.com/david325345/webshare-stremio-docker/main/public";
 var ARCHIVE_URL = "https://webshare-stremio.freeddns.org/api/archive";
 function onSettings() {
