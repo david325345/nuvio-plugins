@@ -6,7 +6,7 @@
 // Každý zdroj se zapne sám: Webshare a Fastshare vyplněním účtu, Hellspy přepínačem.
 const E = require('webshare-engine');
 
-const VERSION = '1.1.5';
+const VERSION = '1.1.6';
 const ENGINE_VERSION = typeof __ENGINE_VERSION__ === 'string' ? __ENGINE_VERSION__ : 'dev';
 // obrázky (pozadí, logo) z veřejného repozitáře addonu
 const ASSETS = 'https://raw.githubusercontent.com/david325345/webshare-stremio-docker/main/public';
@@ -62,6 +62,12 @@ E.hooks.archive = rec => {
     fetch(ARCHIVE_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ record: rec }) })
         .catch(() => {});
 };
+// Webshare při výpadku (report 2026-12-08): v pluginu opakování po timeoutu nepomohlo ani jednou ze 71 → neopakovat
+// a vrátit rovnou Hellspy a Fastshare; hledání jdou po 3–4 min, proto okno sondy 5 min, které ukončí první
+// odpověď Webshare (i opožděná z pozadí)
+E.hooks.wsRetryOnTimeout = false;
+E.hooks.wsDownMs = 5 * 60 * 1000;
+E.hooks.wsLateOk = true;
 
 // ───────────── ID z Nuvia → ID addonu ─────────────
 const OWN_ID = /^(webshare-|hellspy-|fastshare-)/;

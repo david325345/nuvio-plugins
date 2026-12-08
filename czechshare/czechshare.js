@@ -1,5 +1,5 @@
-// CzechShare 1.1.5 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.19.0 (c666490, parser c4757412a8e0).
+// CzechShare 1.1.6 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.20.0 (d47e961, parser a9ebaf45f858).
 "use strict";
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res) => function __init() {
@@ -259,7 +259,18 @@ var require_matcher = __commonJS({
         if (idx > 0 && PREFIX_BAD.has(sig[idx - 1])) return false;
         if (idx > 0 && sig.slice(0, idx).every((t) => PREFIX_OK.test(t)) && looksLikeEpisode(fileName)) return true;
         if (idx === 1 && year && sig[0] === String(year)) return true;
-        return !!next && /^(19|20)\d{2}$/.test(next);
+        if (!next || !/^(19|20)\d{2}$/.test(next)) return false;
+        const mi = sig.findIndex((t) => /^(s\d{1,2}e\d{1,4}|\d{1,2}x\d{1,4})$/.test(t));
+        if (mi > 0 && mi < idx - 1 && sig.slice(0, mi).some((t) => /^[a-z]{2,}$/.test(t))) {
+          const pre2 = sig.slice(0, mi).join(" ");
+          const own = (others || []).some((o) => {
+            if (!o || o === name) return false;
+            const h = afterName(pre2, o);
+            return !!h && h.start === 0;
+          });
+          if (!own) return false;
+        }
+        return true;
       }
       const hit = afterName(fileName, name);
       if (!hit) return false;
@@ -497,7 +508,7 @@ var require_matcher = __commonJS({
       if (/^[2-9]$/.test(a) && b && /^\d{1,4}$/.test(b)) return +a;
       return null;
     }
-    function shortNameIsNoise(fileName, shortName, fullName) {
+    function shortNameIsNoise(fileName, shortName, fullName, allow) {
       const hit = afterName(fileName, shortName);
       if (!hit || hit.start > 1) return true;
       const full = new Set(nameTokens(fullName));
@@ -505,11 +516,28 @@ var require_matcher = __commonJS({
         const prev = fileTokens(fileName).filter((t) => !STOPWORDS.has(t))[0];
         if (!prevWordOk(prev, full, tokens(fullName || ""))) return true;
       }
+      const hq = afterName(stopAtParen(fileName), shortName);
+      if (hq && numberThenTitle(hq.rest, allow || full)) return true;
       const next = hit.rest.find((t) => !(t.length < 2 && /^[a-z]$/.test(t)));
       if (!next) return false;
       if (!/^[a-z]+$/.test(next)) return false;
       if (full.has(next) || TECH_WORDS.has(next) || ROMAN[next]) return false;
       return true;
+    }
+    function stopAtParen(fileName) {
+      return stripLeadingGroups(fileName).replace(/[([{]/g, " qqstopqq ");
+    }
+    var SEASON_WORD = /^(seria|serii|sezony|serie|rady|dilu|dily|chapter|kapitola|vol|staffel|temporada|stagione|seizoen|saison|disk|disc|cd)$/;
+    function numberThenTitle(rest, allow) {
+      const num = rest[0];
+      if (!/^\d{1,2}$/.test(num || "") || allow && (allow.has(num) || allow.has(String(+num)))) return false;
+      const w = rest[1];
+      if (!/^[a-z]{2,}$/.test(w || "") || w === "qqstopqq" || TECH_WORDS.has(w) || DESC_WORDS.has(w) || SEASON_WORD.test(w) || ROMAN[w]) return false;
+      for (let i = 2; i <= 4 && i < rest.length; i++) {
+        if (rest[i] === "qqstopqq") return false;
+        if (/^(s\d{1,2}e\d{1,4}|\d{1,2}x\d{1,4})$/.test(rest[i])) return true;
+      }
+      return false;
     }
     function prevWordOk(w, full, fullAll) {
       if (!w) return true;
@@ -548,7 +576,7 @@ var require_matcher = __commonJS({
         if (/^(cz|cze|sk|en|eng)+(dab|dabing|tit|titulky|sub|subs|audio)?$/.test(t)) return false;
         if (/^s\d{1,2}(e\d{1,4})?$/.test(t) || /^e\d{1,4}$/.test(t) || /^\d{1,2}x\d{1,4}$/.test(t) || /^ep\d*$/.test(t)) return false;
         if (/^\d+$/.test(t)) {
-          if (series) return false;
+          if (series) return numberThenTitle(hit.rest.slice(i), allow);
           continue;
         }
         if (t === "aka") continue;
@@ -1209,7 +1237,7 @@ var require_engine = __commonJS({
     var dbg = P.dbg;
     var { PersistentCache, md5crypt } = P;
     var hooks = { version: "dev", archiveOn: () => false, archive: () => {
-    } };
+    }, wsRetryOnTimeout: true, wsDownMs: 60 * 1e3, wsLateOk: false };
     var archiveWrite = (rec) => {
       if (hooks.archiveOn()) hooks.archive(rec);
     };
@@ -2220,6 +2248,24 @@ ${cfg.fs_password}`);
     var wsBadStreak = 0;
     var wsDownUntil = 0;
     var wsDown = () => Date.now() < wsDownUntil;
+    function wsRetryMode(r1, wsProbe) {
+      if (wsProbe || !(r1.wsFailed || r1.wsTimedOut)) return null;
+      if (r1.wsTimedOut && !r1.wsFailed && hooks.wsRetryOnTimeout === false) return "skip";
+      return "again";
+    }
+    function wsAfterSearch(alive, bad) {
+      if (alive) {
+        if (wsDownUntil) log("  ✅ Webshare zase odpovídá");
+        wsBadStreak = 0;
+        wsDownUntil = 0;
+      } else if (bad && ++wsBadStreak >= 2) {
+        if (!wsDown()) log(`  ⚠️ Webshare neodpovídá ani po opakování – ${Math.round(hooks.wsDownMs / 6e4)} min jen krátká sonda`);
+        wsDownUntil = Date.now() + hooks.wsDownMs;
+      }
+    }
+    function wsResponded() {
+      if (hooks.wsLateOk && (wsDownUntil || wsBadStreak)) wsAfterSearch(true);
+    }
     var hsBadStreak = 0;
     var hsSlowUntil = 0;
     var hsSlow = () => Date.now() < hsSlowUntil;
@@ -2240,6 +2286,7 @@ ${cfg.fs_password}`);
             const { q, limit } = queries[i++];
             try {
               const files = await search(q, limit);
+              if (label === "WS") wsResponded();
               if (done) return;
               okCount[label]++;
               for (const f of files) if (!out.has(f.ident)) out.set(f.ident, f);
@@ -2294,7 +2341,7 @@ ${cfg.fs_password}`);
     function nameOk(fileName, n, plan) {
       const maxYear = plan && plan.year ? plan.year + (plan.type === "series" ? (plan.season || 1) + 2 : 1) : null;
       if (!M.titleMatches(fileName, n.text, plan && plan.names.map((x) => x.text), plan && plan.year, maxYear)) return false;
-      if (n.short && M.shortNameIsNoise(fileName, n.text, n.full)) return false;
+      if (n.short && M.shortNameIsNoise(fileName, n.text, n.full, plan && plan.allow)) return false;
       if (plan && M.subtitleNoise(fileName, n.text, plan.allow, plan.type === "movie" ? "movie" : "series") && !originalTitleWord(fileName, n, plan)) return false;
       if (plan && M.spinoffAbbrev(fileName, n.text, plan.allow)) return false;
       return true;
@@ -2454,7 +2501,7 @@ ${cfg.fs_password}`);
             return { ok: false, reason: `jiný seriál (${mark.toUpperCase()})` };
           } else {
             const myV = sn.me && sn.me.v;
-            const older = sn.others.filter((o) => o.y < plan.year - 1 && (myV === null || myV === void 0 || o.v === null || o.v === void 0 || o.v > myV));
+            const older = sn.others.filter((o) => o.y < plan.year - 1 && (myV === null || myV === void 0 || o.v === null || o.v === void 0 || o.v * 1.5 > myV));
             const newer = sn.others.filter((o) => o.y > plan.year + 1).map((o) => o.y);
             if (older.length && !ys.some((y) => y >= plan.year - 1)) {
               return { ok: false, reason: `bez roku (starší seriál ${older[older.length - 1].y})` };
@@ -2776,10 +2823,10 @@ ${cfg.fs_password}`);
             }
           }
           const withLen = live().filter(lenOf);
-          if (withLen.length >= 5) {
-            const isOurs = (it) => M.fileYears(it.f.name).includes(plan.year);
-            const oursLen = withLen.filter(isOurs).map(lenOf);
-            const anchored = oursLen.length >= 2;
+          const isOurs = (it) => M.fileYears(it.f.name).includes(plan.year);
+          const oursLen = withLen.filter(isOurs).map(lenOf);
+          const anchored = oursLen.length >= 2;
+          if (withLen.length >= (anchored ? 3 : 5)) {
             let ref = median(anchored ? oursLen : withLen.map(lenOf));
             const oddBy = (r) => withLen.filter((it) => !isOurs(it) && !near(lenOf(it), r, 0.15) && !M.episodeRange(it.f.name));
             let odd = oddBy(ref);
@@ -2982,7 +3029,9 @@ ${cfg.fs_password}`);
         const deg = { ...r1.deg };
         if (wsProbe) deg.wsProbe = r1.dead.ws ? "selhalo" : "ok";
         if (hsProbe) deg.hsProbe = r1.dead.hs ? "selhalo" : "ok";
-        const wsAgain = !wsProbe && (r1.wsFailed || r1.wsTimedOut), hsAgain = !hsProbe && r1.hsTimedOut, fsAgain = r1.fsFailed || r1.fsTimedOut;
+        const wsMode = hasWs(cfg) ? wsRetryMode(r1, wsProbe) : null;
+        if (wsMode === "skip") deg.wsRetry = "vynecháno";
+        const wsAgain = wsMode === "again", hsAgain = !hsProbe && r1.hsTimedOut, fsAgain = r1.fsFailed || r1.fsTimedOut;
         if (wsAgain || hsAgain || fsAgain) {
           const failed = r1.wsFailed || r1.fsFailed, slow = r1.wsTimedOut || r1.hsTimedOut || r1.fsTimedOut;
           log(`  🔁 ${[wsAgain && "Webshare", hsAgain && "Hellspy", fsAgain && "Fastshare"].filter(Boolean).join(" + ")}: první vlna ${failed ? "selhala" : "nestihla"} – opakuji`);
@@ -3015,16 +3064,7 @@ ${cfg.fs_password}`);
           }
         }
         if (hasWs(cfg) && !r1.wsAuthFail) {
-          if (!r1.dead.ws) {
-            if (wsDownUntil) log("  ✅ Webshare zase odpovídá");
-            wsBadStreak = 0;
-            wsDownUntil = 0;
-          } else if (wsProbe || deg.wsRetry === "selhalo") {
-            if (++wsBadStreak >= 2) {
-              if (!wsDown()) log("  ⚠️ Webshare neodpovídá ani po opakování – 1 min jen krátká sonda");
-              wsDownUntil = Date.now() + 60 * 1e3;
-            }
-          }
+          wsAfterSearch(!r1.dead.ws, wsProbe || deg.wsRetry === "selhalo" || deg.wsRetry === "vynecháno");
         }
         if (plan.sameNameP) {
           plan.sameName = await Promise.race([plan.sameNameP, new Promise((r) => _setTimeout(() => r(null), 1500).unref())]);
@@ -3666,6 +3706,8 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
       shadowOk,
       wsDown,
       hsSlow,
+      wsRetryMode,
+      wsAfterSearch,
       decodeEntities,
       bonusWord,
       sameNameVerdict,
@@ -3731,8 +3773,8 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
 // czechshare/src/plugin.js
 init_timers();
 var E = require_engine();
-var VERSION = "1.1.5";
-var ENGINE_VERSION = true ? "8.19.0" : "dev";
+var VERSION = "1.1.6";
+var ENGINE_VERSION = true ? "8.20.0" : "dev";
 var ASSETS = "https://raw.githubusercontent.com/david325345/webshare-stremio-docker/main/public";
 var ARCHIVE_URL = "https://webshare-stremio.freeddns.org/api/archive";
 function onSettings() {
@@ -3787,6 +3829,9 @@ E.hooks.archive = (rec) => {
   fetch(ARCHIVE_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ record: rec }) }).catch(() => {
   });
 };
+E.hooks.wsRetryOnTimeout = false;
+E.hooks.wsDownMs = 5 * 60 * 1e3;
+E.hooks.wsLateOk = true;
 var OWN_ID = /^(webshare-|hellspy-|fastshare-)/;
 var ANIME_ID = /^(kitsu|anilist):\d+/;
 function addonId(type, season, episode, ctx) {

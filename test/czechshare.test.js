@@ -116,11 +116,13 @@ function tmdb(u) {
     return null;
 }
 
+let wsHang = false;
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 globalThis.fetch = async (url, opts = {}) => {
     const u = new URL(url);
     requests.push(`${opts.method || 'GET'} ${u.host}${u.pathname}${u.search}`);
     if (u.host === 'webshare.cz') {
+        if (wsHang && u.pathname === '/api/search/') return new Promise(() => {});   // Webshare visí
         const form = new URLSearchParams(opts.body || '');
         return new Response(webshare(u.pathname.split('/')[2], form), { headers: { 'content-type': 'text/xml; charset=UTF-8' } });
     }
@@ -212,6 +214,25 @@ test('archiv hledání: výchozí vypnutý, zapnutý pošle anonymní záznam', 
     assert.ok(!text.includes('david') && !text.includes(PASSWORD) && !text.includes('TOKEN1'), 'nic o uživateli');
 });
 
+test('Webshare visí: po timeoutu se první vlna neopakuje, hned Hellspy (report 2026-12-08)', async () => {
+    const rt = createRuntime({ code, scraperId: 'czechshare', keepAlive: true, globals: { TMDB_API_KEY: 'tmdbkey123' } });
+    archived.length = 0;
+    const before = requests.length;
+    const t = Date.now();
+    wsHang = true;
+    let streams;
+    try { streams = await rt.call({ ...ACCOUNT, archive: true }, 'getStreams', MATRIX); } finally { wsHang = false; }
+    const ms = Date.now() - t;
+    assert.ok(streams.length > 0 && streams.every(s => s.resolve && s.resolve.h), 'jen Hellspy');
+    assert.ok(ms < 6500, `bez opakování (~4 s, s opakováním ~7,5 s): ${ms} ms`);
+    const wsSearches = requests.slice(before).filter(r => /webshare\.cz\/api\/search\//.test(r)).length;
+    assert.ok(wsSearches > 0 && wsSearches <= 4, `jen první vlna Webshare (${wsSearches} dotazů)`);
+    await new Promise(r => setTimeout(r, 300));
+    const rec = archived.map(a => a.record).find(r => r.kind === 'stream');
+    assert.equal(rec.deg.wsRetry, 'vynecháno');
+    assert.ok(rec.deg.ws && rec.deg.ws.timeout);
+});
+
 test('katalog Webshare Hledat a detail souboru', async () => {
     const rt = createRuntime({ code, scraperId: 'czechshare', keepAlive: true, globals: { TMDB_API_KEY: 'tmdbkey123' } });
     const { metas } = await rt.call(ACCOUNT, 'getCatalog', ['movie', 'webshare_search', { search: 'matrix' }]);
@@ -289,7 +310,7 @@ test('archiv hledání s Fastshare: zdroj fs, délka a rozlišení, bez údajů 
     assert.equal(archived.length, 1);
     const rec = archived[0].record;
     assert.equal(rec.src, 'f');
-    assert.match(rec.v, /^8\.\d+\.\d+\+nuvio-1\.1\.5$/);
+    assert.match(rec.v, /^8\.\d+\.\d+\+nuvio-1\.1\.6$/);
     assert.ok(rec.files.some(f => f.src === 'fs' && f.len === 8178 && f.res === '1920x800' && f.sent === 1), JSON.stringify(rec.files));
     const text = JSON.stringify(archived[0]);
     assert.ok(!text.includes(FS_PASSWORD) && !text.includes(FS_HASH) && !text.includes('david'), 'nic o uživateli');
