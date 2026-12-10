@@ -1,5 +1,5 @@
-// CzechShare 1.1.6 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.20.0 (d47e961, parser a9ebaf45f858).
+// CzechShare 1.1.7 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.21.0 (7677b06, parser 2c875d264587).
 "use strict";
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res) => function __init() {
@@ -1941,6 +1941,45 @@ ${cfg.fs_password}`);
         return null;
       });
     }
+    async function sameNameCz(info, season, episode, userTmdbKey) {
+      if (!info || info.media !== "tv" || !info.tmdbId || !info.cz) return null;
+      const cz = M.nameTokens(info.cz).join(" ");
+      if (!cz) return null;
+      const key = `snc1:${info.tmdbId}`;
+      let list = tmdbCache.get(key);
+      if (list === void 0) list = await once(key, async () => {
+        const keys = [...new Set([String(userTmdbKey || "").trim(), TMDB_API_KEY2].filter(Boolean))];
+        for (const k of keys) {
+          try {
+            const d = await tmdbGet(`/search/tv?query=${encodeURIComponent(info.cz)}&language=cs-CZ`, k);
+            const out = (d && d.results || []).filter((r) => r.id !== info.tmdbId && M.nameTokens(r.name || "").join(" ") === cz).map((r) => ({
+              id: r.id,
+              y: parseInt(String(r.first_air_date || "").slice(0, 4), 10) || null,
+              v: r.vote_count || 0,
+              c: countryCode((r.origin_country || [])[0]),
+              en: r.original_name || void 0
+            })).sort((a, b) => b.v - a.v).slice(0, 3);
+            tmdbCache.set(key, out, 30 * 24 * H);
+            return out;
+          } catch (e) {
+            dbg(`TMDB stejný CZ název ${info.tmdbId}: ${e.message}`);
+            if (!e.auth) break;
+          }
+        }
+        tmdbCache.set(key, null, 24 * H);
+        return null;
+      });
+      if (!list || !list.length) return null;
+      return Promise.all(list.map(async (o) => {
+        let map = await seasonRuntimes(o.id, season || 1, userTmdbKey).catch(() => null), same = true;
+        if (!map && season && season !== 1) {
+          map = await seasonRuntimes(o.id, 1, userTmdbKey).catch(() => null);
+          same = false;
+        }
+        const vals = map ? Object.values(map).filter(Boolean) : [];
+        return { ...o, e: same && map && episode && map[episode] || void 0, m: vals.length ? median(vals) : void 0 };
+      }));
+    }
     async function collectionParts(collId, userTmdbKey) {
       if (!collId) return null;
       const key = `col2:${collId}`;
@@ -2116,6 +2155,7 @@ ${cfg.fs_password}`);
         return { i: i + 1, n: parts2.length, w };
       }).catch(() => null) : null;
       const sameNameP = type === "series" && info && info.media === "tv" ? sameNameShows(info, cfg.tmdb_api_key).catch(() => null) : null;
+      const sameNameCzP = type === "series" && !rs && info && info.media === "tv" && info.cz ? sameNameCz(info, season, episode, cfg.tmdb_api_key).catch(() => null) : null;
       const latin = (s) => s && M.isLatin(s) ? s : null;
       const full = (text) => text ? { text } : null;
       const short = (text) => {
@@ -2162,7 +2202,7 @@ ${cfg.fs_password}`);
       if (rs && type === "series") names.push(...seasonBaseNames(names));
       const allow = new Set(names.flatMap((n) => M.nameTokens(n.full || n.text)));
       const shadowedP = type === "series" && info && info.media === "tv" && names.some((n) => n.short) ? shadowedShorts(info, names.filter((n) => n.short).map((n) => n.text), cfg.tmdb_api_key).catch(() => []) : null;
-      return {
+      const plan = {
         type,
         id,
         isAnime,
@@ -2186,8 +2226,13 @@ ${cfg.fs_password}`);
         source: info ? info.source : "indexer",
         anilistId: rs ? rs.anilist_id : null,
         // originální název u titulu v jiném jazyce než CZ/SK/EN (polský, španělský …) – dotaz hned v první vlně
-        origName: info && info.source === "tmdb" && info.originalLanguage && !["cs", "sk", "en"].includes(info.originalLanguage) && names.some((n) => n.text === latin(info.original)) ? info.original : null
+        origName: info && info.source === "tmdb" && info.originalLanguage && !["cs", "sk", "en"].includes(info.originalLanguage) && names.some((n) => n.text === latin(info.original)) ? info.original : null,
+        sameNameCz: null
       };
+      if (sameNameCzP) sameNameCzP.then((v) => {
+        plan.sameNameCz = v;
+      });
+      return plan;
     }
     var pad = (n) => String(n).padStart(2, "0");
     var ORD_Q = { prvni: "1", druha: "2", druhy: "2", druhe: "2", treti: "3", ctvrta: "4", ctvrty: "4" };
@@ -2534,6 +2579,7 @@ ${cfg.fs_password}`);
     function judgeNames(f, plan, anyTitle) {
       let reason = anyTitle ? "jiný podtitul" : "název nesedí", seen = null;
       const split = plan.alEpisode && plan.alEpisode < plan.episode;
+      const shift = plan.season === 1 && plan.alEpisode && plan.alEpisode > plan.episode;
       const okNames = plan.names.filter((n) => nameOk(f.name, n, plan));
       const tk = okNames.map((n) => M.nameTokens(n.text));
       const longerHit = (i) => okNames.some((m, j) => {
@@ -2564,10 +2610,18 @@ ${cfg.fs_password}`);
           reason = "bez čísla dílu";
           continue;
         }
-        const y0 = hit && hit.rest[0] && /^(19|20)\d{2}$/.test(hit.rest[0]) ? +hit.rest[0] : null;
+        const y0 = rest && rest[0] && /^(19|20)\d{2}$/.test(rest[0]) ? +rest[0] : null;
         if (y0 && plan.year && (y0 < plan.year - 1 || y0 > plan.year + (plan.season || 1) + 2)) {
           reason = `rok nesedí (${y0})`;
           continue;
+        }
+        const sq = hit && /^[2-9]$/.test(hit.rest[0] || "") ? +hit.rest[0] : null;
+        if (sq && sq !== plan.season && !(plan.allow && plan.allow.has(String(sq)))) {
+          const sm = (hit.rest[1] || "").match(/^s(\d{1,2})(?:e\d{1,4})?$/) || (hit.rest[1] || "").match(/^(\d{1,2})x\d{1,4}$/);
+          if (sm && +sm[1] !== sq) {
+            reason = "jiný díl série";
+            continue;
+          }
         }
         if (pe.season === null && seq) pe.season = seq;
         if (pe.season === null && n.kind === "franchise") {
@@ -2583,12 +2637,12 @@ ${cfg.fs_password}`);
           if (pe.episode === plan.episode && (pe.season === plan.season || pe.season === null && plan.season === 1)) {
             return { ok: true, exact: pe.explicit, reason: `název (${n.kind})`, s: pe.season, e: pe.episode };
           }
-          if (plan.isAnime && pe.season === null && plan.alEpisode && plan.alEpisode !== plan.episode && pe.episode === plan.alEpisode && (!split || hasPartMarker(n))) {
+          if (plan.isAnime && pe.season === null && plan.alEpisode && !shift && plan.alEpisode !== plan.episode && pe.episode === plan.alEpisode && (!split || hasPartMarker(n))) {
             return { ok: true, exact: false, reason: "absolutní číslo dílu", s: null, e: pe.episode };
           }
         } else if (plan.alEpisode) {
           let epOk;
-          if (split && pe.explicit && pe.season === plan.season && !(pe.season === 1 && seasonInName(n))) {
+          if ((split || shift) && pe.explicit && pe.season === plan.season && !(pe.season === 1 && seasonInName(n))) {
             epOk = pe.episode === plan.episode;
           } else if (split && pe.season === null) {
             epOk = pe.episode === plan.alEpisode && hasPartMarker(n);
@@ -3171,6 +3225,7 @@ ${cfg.fs_password}`);
         runtime: plan.runtime,
         epRuntime: plan.epRuntime || void 0,
         sameName: plan.sameName && plan.sameName.length ? plan.sameName : void 0,
+        sameNameCz: plan.sameNameCz && plan.sameNameCz.length ? plan.sameNameCz : void 0,
         shadowed: plan.shadowed && plan.shadowed.length ? plan.shadowed : void 0,
         coll: plan.coll || void 0,
         olderSame: plan.olderSame || void 0,
@@ -3673,6 +3728,7 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
       seasonRuntimes,
       countryCode,
       sameNameShows,
+      sameNameCz,
       collectionParts,
       seasonBase,
       longCut,
@@ -3773,8 +3829,8 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
 // czechshare/src/plugin.js
 init_timers();
 var E = require_engine();
-var VERSION = "1.1.6";
-var ENGINE_VERSION = true ? "8.20.0" : "dev";
+var VERSION = "1.1.7";
+var ENGINE_VERSION = true ? "8.21.0" : "dev";
 var ASSETS = "https://raw.githubusercontent.com/david325345/webshare-stremio-docker/main/public";
 var ARCHIVE_URL = "https://webshare-stremio.freeddns.org/api/archive";
 function onSettings() {
