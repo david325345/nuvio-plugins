@@ -1,5 +1,5 @@
-// CzechShare 1.1.7 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.21.0 (7677b06, parser 2c875d264587).
+// CzechShare 1.1.8 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.22.0 (823f215, parser d6ce21ab9368).
 "use strict";
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res) => function __init() {
@@ -166,7 +166,17 @@ var require_matcher = __commonJS({
       "Ħ": "H"
     };
     function fold(str) {
-      return String(str || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[łŁøØßẞđĐðÐæÆœŒþÞıħĦ]/g, (c) => FOLD[c]);
+      return unescapePct(String(str || "")).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[łŁøØßẞđĐðÐæÆœŒþÞıħĦ]/g, (c) => FOLD[c]);
+    }
+    function unescapePct(s) {
+      if (!/%[0-9a-f]{2}/i.test(s)) return s;
+      return s.replace(/(?:%[0-9a-f]{2})+/gi, (m) => {
+        try {
+          return decodeURIComponent(m);
+        } catch (_) {
+          return m;
+        }
+      }).replace(/\+/g, " ");
     }
     function normalize(str) {
       return fold(str).toLowerCase().replace(/&/g, " and ").replace(/['’`´]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
@@ -187,9 +197,20 @@ var require_matcher = __commonJS({
       doctor: "dr",
       volume: "vol"
     };
+    var FR_ORD = /^(\d{1,2})(?:er|ere|eme|e)$/;
     function tokens(str) {
       const n = normalize(str);
-      return n ? fiveO(n.split(" ").map((t) => ORDINALS[t] || t)) : [];
+      return n ? fiveO(n.split(" ").map((t) => ORDINALS[t] || (FR_ORD.test(t) ? t.replace(FR_ORD, "$1") : t))) : [];
+    }
+    function tokenSeps(str) {
+      const s = fold(str).toLowerCase().replace(/&/g, " and ").replace(/['’`´]/g, "");
+      const out = [];
+      let last = 0;
+      for (const m of s.matchAll(/[a-z0-9]+/g)) {
+        out.push(s.slice(last, m.index));
+        last = m.index + m[0].length;
+      }
+      return out;
     }
     function fiveO(t) {
       for (let i = 0; i + 1 < t.length; i++) {
@@ -518,6 +539,8 @@ var require_matcher = __commonJS({
       }
       const hq = afterName(stopAtParen(fileName), shortName);
       if (hq && numberThenTitle(hq.rest, allow || full)) return true;
+      if (hq && numberTwoWords(stopAtParen(fileName), hq.rest, allow || full)) return true;
+      if (initialsOther(hit.rest, shortName, fullName)) return true;
       const next = hit.rest.find((t) => !(t.length < 2 && /^[a-z]$/.test(t)));
       if (!next) return false;
       if (!/^[a-z]+$/.test(next)) return false;
@@ -538,6 +561,33 @@ var require_matcher = __commonJS({
         if (/^(s\d{1,2}e\d{1,4}|\d{1,2}x\d{1,4})$/.test(rest[i])) return true;
       }
       return false;
+    }
+    function numberTwoWords(x, rest, allow) {
+      const num = rest[0];
+      if (!/^[1-9]\d?$/.test(num || "") || allow && allow.has(num)) return false;
+      const ws = rest.slice(1, 3);
+      if (ws.length < 2 || !ws.every((w) => /^[a-z]{3,}$/.test(w) && w !== "qqstopqq" && !STOPWORDS.has(w) && !TECH_WORDS.has(w) && !DESC_WORDS.has(w) && !SEASON_WORD.test(w) && !ROMAN[w] && !(allow && allow.has(w)))) return false;
+      const seps = tokenSeps(x), i = seps.length - rest.length;
+      return [1, 2].every((k) => !/[-–—]/.test(seps[i + k] || ""));
+    }
+    function initialsOther(rest, shortName, fullName) {
+      let k = 0;
+      while (k < rest.length && /^[a-z]$/.test(rest[k])) k++;
+      if (k < 3) return false;
+      const fr = fullName ? afterName(fullName, shortName) : null;
+      const ini = fr ? fr.rest.map((t) => t[0]).join("") : "";
+      return !ini.startsWith(rest.slice(0, k).join(""));
+    }
+    function wordBeforeOf(fileName, name) {
+      const all = fileTokens(fileName), nAll = tokens(name);
+      if (!nAll.length) return null;
+      for (let i = 1; i + nAll.length <= all.length; i++) {
+        if (!nAll.every((t, j) => all[i + j] === t)) continue;
+        let k = i - 1;
+        if (["the", "a", "an"].includes(all[k])) k--;
+        if (k >= 1 && all[k] === "of") return all[k - 1];
+      }
+      return null;
     }
     function prevWordOk(w, full, fullAll) {
       if (!w) return true;
@@ -723,6 +773,9 @@ var require_matcher = __commonJS({
       hasPartNumber,
       spinoffAbbrev,
       rawTokens,
+      wordBeforeOf,
+      tokenSeps,
+      unescapePct,
       stripLeadingGroups,
       subtitleNoise,
       isNonVideo,
@@ -2497,6 +2550,10 @@ ${cfg.fs_password}`);
           const infos = plan.names.filter((n) => nameOk(f.name, n, plan)).map((n) => M.partNumberInfo(f.name, n.text)).filter((x) => x && !(x.before && exactYear));
           const nums = infos.map((x) => x.n);
           if (nums.length && !nums.some((n) => allowed.has(n))) return { ok: false, reason: `jiný díl série (${nums[0]})` };
+          if (Array.isArray(plan.coll.w)) {
+            const w = plan.names.map((n) => M.wordBeforeOf(f.name, n.text)).find((x) => x && plan.coll.w.includes(x) && !(plan.allow && plan.allow.has(x)));
+            if (w) return { ok: false, reason: `jiný díl série (${w})` };
+          }
           if (byShort) {
             const own = new Set(plan.names.flatMap((n) => M.nameTokens(n.text)));
             const four = plan.names.filter((n) => n.short && nameOk(f.name, n, plan)).map((n) => {
@@ -2671,17 +2728,19 @@ ${cfg.fs_password}`);
     }
     function filterFiles(files, plan) {
       const out = [];
-      const older = /* @__PURE__ */ new Map();
+      const older = /* @__PURE__ */ new Map(), newer = /* @__PURE__ */ new Map();
       out.rejected = [];
       for (const f of files) {
         const j = judgeFile(f, plan);
         if (j.ok) out.push({ f, exact: !!j.exact, why: j.reason });
         else {
           countOlderNamesake(older, j.reason, plan);
+          countNewerNamesake(newer, j.reason, plan);
           if (/^(bez roku \(starší seriál|rok nesedí)/.test(j.reason)) out.rejected.push({ f, why: j.reason });
         }
       }
       plan.olderSame = olderSameOf(older);
+      plan.newerSame = olderSameOf(newer);
       return out;
     }
     function countOlderNamesake(map, reason, plan) {
@@ -2695,6 +2754,16 @@ ${cfg.fs_password}`);
     function olderSameFromReasons(reasons, plan) {
       const m = /* @__PURE__ */ new Map();
       for (const r of reasons) countOlderNamesake(m, r, plan);
+      return olderSameOf(m);
+    }
+    function countNewerNamesake(map, reason, plan) {
+      if (plan.type !== "movie" || !plan.year) return;
+      const m = /^rok nesedí \((\d{4})/.exec(reason || "");
+      if (m && +m[1] > plan.year + 1) map.set(+m[1], (map.get(+m[1]) || 0) + 1);
+    }
+    function newerSameFromReasons(reasons, plan) {
+      const m = /* @__PURE__ */ new Map();
+      for (const r of reasons) countNewerNamesake(m, r, plan);
       return olderSameOf(m);
     }
     var CZ_CODES = /* @__PURE__ */ new Set(["CZE", "CES", "CZ", "CS"]);
@@ -2826,6 +2895,20 @@ ${cfg.fs_password}`);
             } else if (!ys.includes(plan.year) && ref2 && len) {
               if (!near(len, ref2, 0.03) && !PAL.some((q) => near(len / ref2, q, 0.01))) {
                 bad.set(it.f.ident, `rok ±1, jiná délka (starší film stejného jména, ${Math.round(len / 60)} min)`);
+              }
+            }
+          }
+        }
+        if ((plan.newerSame || 0) >= NAMESAKE_MIN && plan.year) {
+          const withYear = live().filter((it) => M.fileYears(it.f.name).some((y) => Math.abs(y - plan.year) <= 1));
+          if (plan.newerSame >= 2 * withYear.length) {
+            const ours = withYear.map(lenOf).filter(Boolean);
+            const nref = ours.length >= 2 ? median(ours) : plan.runtime ? plan.runtime * 60 : null;
+            for (const it of nref ? live() : []) {
+              const len = lenOf(it);
+              if (!len || M.fileYears(it.f.name).length) continue;
+              if (!near(len, nref, 0.03) && !PAL.some((q) => near(len / nref, q, 0.01))) {
+                bad.set(it.f.ident, `bez roku (novější film stejného jména, ${Math.round(len / 60)} min)`);
               }
             }
           }
@@ -3229,6 +3312,7 @@ ${cfg.fs_password}`);
         shadowed: plan.shadowed && plan.shadowed.length ? plan.shadowed : void 0,
         coll: plan.coll || void 0,
         olderSame: plan.olderSame || void 0,
+        newerSame: plan.newerSame || void 0,
         deg: deg && Object.keys(deg).length ? deg : void 0,
         season: plan.season,
         episode: plan.episode,
@@ -3774,6 +3858,7 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
       countOlderNamesake,
       olderSameOf,
       olderSameFromReasons,
+      newerSameFromReasons,
       CZ_CODES,
       SK_CODES,
       CONV_SCORE,
@@ -3829,8 +3914,8 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
 // czechshare/src/plugin.js
 init_timers();
 var E = require_engine();
-var VERSION = "1.1.7";
-var ENGINE_VERSION = true ? "8.21.0" : "dev";
+var VERSION = "1.1.8";
+var ENGINE_VERSION = true ? "8.22.0" : "dev";
 var ASSETS = "https://raw.githubusercontent.com/david325345/webshare-stremio-docker/main/public";
 var ARCHIVE_URL = "https://webshare-stremio.freeddns.org/api/archive";
 function onSettings() {
