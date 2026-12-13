@@ -1,5 +1,5 @@
-// SKTorrent 1.0.5 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/sktorrent/src + kód addonu github.com/david325345/sktorrent-realdebrid-docker 3.10.5 (c74727f).
+// SKTorrent 1.0.6 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/sktorrent/src + kód addonu github.com/david325345/sktorrent-realdebrid-docker 3.10.6 (98c4559).
 "use strict";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -1875,6 +1875,17 @@ var require_skt = __commonJS({
       for (const m of String(html).matchAll(/[?&](?:amp;)?page=(\d+)/g)) max = Math.max(max, parseInt(m[1]));
       return max;
     }
+    function pageLinkText(html, page) {
+      if (!(page > 0)) return null;
+      const re = /<a\b[^>]*?href\s*=\s*["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      for (const m of String(html).matchAll(re)) {
+        const p = m[1].match(/[?&](?:amp;)?page=(\d+)/);
+        if (!p || parseInt(p[1]) !== page) continue;
+        const text = m[2].replace(/<[^>]*>/g, " ").replace(/&nbsp;/gi, " ").replace(/&raquo;/gi, "»").replace(/&laquo;/gi, "«").replace(/&amp;/gi, "&").replace(/\s+/g, " ").trim();
+        return text ? text.slice(0, 20) : /<img\b/i.test(m[2]) ? "(obrázek)" : "";
+      }
+      return "(mimo odkaz)";
+    }
     async function searchSKTPage(query, uid, pass, page = 0, opts = {}) {
       query = normalizeQuery(query);
       const empty = { items: [], hasMore: false };
@@ -1936,7 +1947,12 @@ var require_skt = __commonJS({
           if (page > 0) params.page = page;
           const r = await http.get(SEARCH_URL, { params, headers, signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(HARD_LIMIT_MS)]) });
           const items = parseResults(r.data);
-          const res = { items: [...items], hasMore: items.raw >= FULL_PAGE && maxPage(r.data) > page, ms: Date.now() - t0, ...pw };
+          const mp = maxPage(r.data);
+          const res = { items: [...items], hasMore: items.raw >= FULL_PAGE && mp > page, ms: Date.now() - t0, ...pw };
+          res.raw = items.raw;
+          res.mp = mp;
+          const mpText = pageLinkText(r.data, mp);
+          if (mpText !== null) res.mpText = mpText;
           const wait = r.request?.sktWait;
           if (Number.isFinite(wait) && wait >= 50) res.wait = wait;
           items.forEach((t) => torrentCache.set(t.hash, t));
@@ -2103,7 +2119,7 @@ var require_skt = __commonJS({
       }
       return uid && pass && uid !== "deleted" && pass !== "deleted" ? { uid, pass } : null;
     }
-    module2.exports = { BASE_URL, searchSKT, searchSKTPage, normalizeQuery, isPaused, pauseKind, breakerOpen, getCachedTorrent, sktLogin: sktLogin2, getTorrentCsfd, csfdFromDetail, hasDetail, cachedCsfd, filterLikeSKT, _resetBreaker, _breaker, _rate, HARD_LIMIT_MS };
+    module2.exports = { BASE_URL, searchSKT, searchSKTPage, normalizeQuery, isPaused, pauseKind, breakerOpen, getCachedTorrent, sktLogin: sktLogin2, getTorrentCsfd, csfdFromDetail, hasDetail, cachedCsfd, filterLikeSKT, _resetBreaker, _breaker, _rate, _pageLinkText: pageLinkText, HARD_LIMIT_MS };
   }
 });
 
@@ -2208,6 +2224,11 @@ var require_search = __commonJS({
         const r = await raceDeadline(searchSKTPage(q, sktUid, sktPass, p, { low: !!(low || p > 0 || background) }), timeLeft(started), { items: [], hasMore: false, err: "limit hledání" });
         const rec = { q, p, n: r.items.length, more: r.hasMore, ms: r.cached ? "cache" : r.ms ?? Date.now() - t0 };
         if (r.wait) rec.wait = r.wait;
+        if (!r.cached && Number.isFinite(r.raw)) {
+          rec.raw = r.raw;
+          rec.mp = r.mp;
+          if (r.mpText !== void 0) rec.mpText = r.mpText;
+        }
         if (r.rl) rec.rl = r.rl;
         if (r.probeWait) rec.probeWait = r.probeWait;
         if (r.firstErr) rec.retry = r.firstErr;
@@ -3461,8 +3482,8 @@ var { activeProviders, rdVerify, tbVerify } = require_debrid();
 var { sktLogin } = require_skt();
 var archive = require_archive();
 var { sha256hex } = require_hash();
-var VERSION = "1.0.5";
-var ADDON_VERSION = true ? "3.10.5" : "dev";
+var VERSION = "1.0.6";
+var ADDON_VERSION = true ? "3.10.6" : "dev";
 var ARCHIVE_URL = true ? "" : "";
 var PUBLIC = "https://raw.githubusercontent.com/david325345/sktorrent-realdebrid-docker/main/public/";
 function onSettings() {
