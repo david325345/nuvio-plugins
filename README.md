@@ -31,7 +31,7 @@ indexer keys never leave it except to the indexer itself.
 
 | | |
 |---|---|
-| **Indexers** | NZBGeek, altHUB, Usenet-Crawler, DogNZB and one custom indexer (name, API URL, key). Every indexer with a key is searched at once, unless you give them priorities. |
+| **Indexers** | NZBGeek, altHUB, Usenet-Crawler, DogNZB, NinjaCentral, DrunkenSlug and up to 5 custom Newznab indexers (name, API URL, key, priority). **Custom indexers** sets how many custom slots the form shows (default 1; save and open the settings again to get the new fields). Every indexer with a key is searched at once, unless you give them priorities. |
 | **Priorities** | Each indexer has a priority 1–3 (default 1 = all at once, as before). Indexers with the same priority are searched together; priority 2 is asked only when priority 1 found fewer usable results (after the filters) than **Try the next priority when fewer results than** (1 = nothing found, 3, 5, 10), and 3 only after 2. An error, a timeout or a used-up daily limit counts as nothing found. Good for free tiers: e.g. altHUB 1, DrunkenSlug (custom) 2. The log shows `P1: altHUB 0 → P2: DrunkenSlug 7`, an unused priority `P2: — (DrunkenSlug)`; **Verify** adds `(P1)`/`(P2)`. |
 | **Movies** | `t=movie&imdbid=…&cat=2000`, up to 2 pages of 100. |
 | **Series** | `imdbid` where the indexer supports it for TV, otherwise IMDb → TVmaze → `tvdbid`, then `tvmazeid`; at most 2 requests per indexer. |

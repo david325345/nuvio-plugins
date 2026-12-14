@@ -94,7 +94,8 @@ async function test(name, fn) {
     const rt = runtime({}, hooks);
     const layout = await rt.call({}, 'onSettings', []);
     const keys = layout.map((f) => f.key).filter(Boolean);
-    for (const k of ['key_nzbgeek', 'key_althub', 'key_usenetcrawler', 'key_dognzb', 'custom_url', 'max_res', 'prefer_cz']) assert.ok(keys.includes(k), k);
+    for (const k of ['key_nzbgeek', 'key_althub', 'key_usenetcrawler', 'key_dognzb', 'key_ninjacentral', 'key_drunkenslug', 'custom_count', 'custom_url', 'max_res', 'prefer_cz']) assert.ok(keys.includes(k), k);
+    assert.ok(!keys.includes('custom2_url'), 'one custom slot by default');
     assert.equal(layout.find((f) => f.key === 'key_dognzb').isPassword, true);
   });
 
@@ -379,6 +380,63 @@ async function test(name, fn) {
     const d = new Date();
     assert.equal(until, Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1));
     slugFull = false;
+  });
+
+  await test('custom indexers: count picks how many slots the form shows; slot 1 keeps the old keys', async () => {
+    const rt = runtime({}, hooks);
+    let layout = await rt.call({ custom_count: '3' }, 'onSettings', []);
+    let keys = layout.map((f) => f.key).filter(Boolean);
+    for (const k of ['custom_name', 'custom_url', 'custom_key', 'prio_custom', 'custom2_name', 'custom2_url', 'custom2_key', 'prio_custom2', 'custom3_url', 'prio_custom3']) assert.ok(keys.includes(k), k);
+    assert.ok(!keys.includes('custom4_url'));
+    assert.equal(layout.find((f) => f.key === 'custom2_url').label, 'Custom indexer 2 — API URL');
+    assert.equal(layout.find((f) => f.key === 'custom_url').label, 'Custom indexer 1 — API URL');
+    const count = layout.find((f) => f.key === 'custom_count');
+    assert.deepEqual(count.options.map((o) => o.value), ['0', '1', '2', '3', '4', '5']);
+    assert.ok(count.description);
+    layout = await rt.call({ custom_count: '0' }, 'onSettings', []);
+    keys = layout.map((f) => f.key).filter(Boolean);
+    assert.ok(!keys.some((k) => /^custom_(name|url|key)$|^custom\d/.test(k)), 'no slots');
+    assert.ok(keys.indexOf('custom_count') < keys.indexOf('fallback_min'));
+  });
+
+  await test('custom indexers: several at once, each with its own name and priority; hidden slots ignored', async () => {
+    slugRequests.length = 0;
+    const cfg = {
+      custom_count: '2',
+      custom_name: 'Empty one', custom_url: `${base}/empty/api`, custom_key: 'K1',
+      custom2_name: 'DrunkenSlug', custom2_url: `${base}/slug/api`, custom2_key: 'SLUGKEY', prio_custom2: '2',
+      custom3_url: `${base}/api`, custom3_key: 'GOODKEY', // slot 3 is not shown → not used
+    };
+    const rt = runtime({}, hooks);
+    const streams = await rt.call(cfg, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.equal(streams.length, 2);
+    assert.ok(streams.every((s) => /^UD · DrunkenSlug/.test(s.name)));
+    assert.equal(slugRequests.length, 1);
+    assert.ok(rt.logs.some((l) => /P1: Empty one 0 \[imdbid\] → P2: DrunkenSlug 3 \[imdbid\]/.test(l)), rt.logs.join('\n'));
+    const v = await rt.call(cfg, 'onVerify', [cfg]);
+    assert.match(v.message, /Empty one \(P1\) ✓/);
+    assert.match(v.message, /DrunkenSlug \(P2\) ✓/);
+    assert.ok(!/GOODKEY|NZBGeek/.test(v.message));
+  });
+
+  await test('custom indexer: a new URL in the same slot does not reuse the old results', async () => {
+    const storage = {};
+    slugRequests.length = 0;
+    const rt = runtime(storage, hooks);
+    await rt.call({ custom_url: `${base}/empty/api`, custom_key: 'K1' }, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    const streams = await rt.call({ custom_url: `${base}/slug/api`, custom_key: 'SLUGKEY' }, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.equal(streams.length, 2, 'asked the new address');
+    assert.equal(slugRequests.length, 1);
+  });
+
+  await test('NinjaCentral and DrunkenSlug are built in', async () => {
+    const h = { ...hooks, urls: { ninjacentral: `${base}/empty/api`, drunkenslug: `${base}/slug/api` } };
+    slugRequests.length = 0;
+    const rt = runtime({}, h);
+    const cfg = { key_ninjacentral: 'K', key_drunkenslug: 'SLUGKEY', prio_drunkenslug: '2' };
+    const streams = await rt.call(cfg, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.ok(streams.length && streams.every((s) => /^UD · DrunkenSlug/.test(s.name)));
+    assert.ok(rt.logs.some((l) => /P1: NinjaCentral 0 \[imdbid\] → P2: DrunkenSlug 3/.test(l)), rt.logs.join('\n'));
   });
 
   server.close();

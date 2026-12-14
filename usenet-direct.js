@@ -16,7 +16,7 @@
  * list waits at most a second for it.
  */
 
-var VERSION = '1.4.0';
+var VERSION = '1.5.0';
 
 var TEST = (typeof globalThis.__usenetDirectTest === 'object' && globalThis.__usenetDirectTest) || {};
 
@@ -24,8 +24,11 @@ var INDEXERS = [
   { id: 'nzbgeek', name: 'NZBGeek', url: 'https://api.nzbgeek.info/api' },
   { id: 'althub', name: 'altHUB', url: 'https://api.althub.co.za/api' },
   { id: 'usenetcrawler', name: 'Usenet-Crawler', url: 'https://www.usenet-crawler.com/api' },
-  { id: 'dognzb', name: 'DogNZB', url: 'https://api.dognzb.cr/api' }
+  { id: 'dognzb', name: 'DogNZB', url: 'https://api.dognzb.cr/api' },
+  { id: 'ninjacentral', name: 'NinjaCentral', url: 'https://ninjacentral.co.za/api' },
+  { id: 'drunkenslug', name: 'DrunkenSlug', url: 'https://drunkenslug.com/api' }
 ];
+var MAX_CUSTOM = 5;
 var TVMAZE = TEST.tvmaze || 'https://api.tvmaze.com';
 var TITULKY_FLAGS = TEST.titulky || 'https://stremio-titulky.freeddns.org/api/flags';
 var TITULKY_TIMEOUT = TEST.titulkyTimeout || 1000;
@@ -51,7 +54,32 @@ var FALLBACK_CAPS = { tvParams: ['q', 'tvdbid', 'season', 'ep'], movieParams: ['
 
 // ---------------------------------------------------------------- settings
 
+// Custom indexer slots: 1 keeps the old keys (custom_name/_url/_key, prio_custom),
+// 2–5 are custom2_…, custom3_…; how many show is set by `custom_count`.
+function customSlotId(n) { return n === 1 ? 'custom' : 'custom' + n; }
+
+function customCount(raw) {
+  var v = raw && raw.custom_count != null ? parseInt(String(raw.custom_count), 10) : 1;
+  return v >= 0 && v <= MAX_CUSTOM ? v : 1;
+}
+
+function customFields(count) {
+  var fields = [];
+  for (var n = 1; n <= count; n++) {
+    var id = customSlotId(n);
+    var label = count > 1 ? 'Custom indexer ' + n : 'Custom indexer';
+    fields.push(
+      { type: 'text', key: id + '_name', label: label + ' — name', placeholder: 'optional' },
+      { type: 'text', key: id + '_url', label: label + ' — API URL', placeholder: 'https://…/api' },
+      { type: 'text', key: id + '_key', label: label + ' — API key', isPassword: true },
+      prioField(id, label)
+    );
+  }
+  return fields;
+}
+
 function onSettings() {
+  var saved = typeof SCRAPER_SETTINGS === 'object' && SCRAPER_SETTINGS ? SCRAPER_SETTINGS : {};
   return [
     { type: 'info', label: 'Usenet Direct ' + VERSION, description: 'Enter the API key of at least one indexer. Indexers with the same priority are searched at once; priority 2 and 3 only when the higher ones find too little. Streams play in Nuvio Usenet (servers in Settings → Usenet).' },
     { type: 'text', key: 'key_nzbgeek', label: 'NZBGeek API key', isPassword: true, placeholder: 'nzbgeek.info → Profile' },
@@ -62,10 +90,14 @@ function onSettings() {
     prioField('usenetcrawler', 'Usenet-Crawler'),
     { type: 'text', key: 'key_dognzb', label: 'DogNZB API key', isPassword: true, placeholder: 'dognzb.cr → Profile' },
     prioField('dognzb', 'DogNZB'),
-    { type: 'text', key: 'custom_name', label: 'Custom indexer — name', placeholder: 'optional' },
-    { type: 'text', key: 'custom_url', label: 'Custom indexer — API URL', placeholder: 'https://…/api' },
-    { type: 'text', key: 'custom_key', label: 'Custom indexer — API key', isPassword: true },
-    prioField('custom', 'Custom indexer'),
+    { type: 'text', key: 'key_ninjacentral', label: 'NinjaCentral API key', isPassword: true, placeholder: 'ninjacentral.co.za → Profile' },
+    prioField('ninjacentral', 'NinjaCentral'),
+    { type: 'text', key: 'key_drunkenslug', label: 'DrunkenSlug API key', isPassword: true, placeholder: 'drunkenslug.com → Profile' },
+    prioField('drunkenslug', 'DrunkenSlug'),
+    { type: 'select', key: 'custom_count', label: 'Custom indexers', defaultValue: '1',
+      description: 'How many custom Newznab indexers to show. Save and open the settings again to get the fields.',
+      options: ['0', '1', '2', '3', '4', '5'].map(function (v) { return { label: v, value: v }; }) }
+  ].concat(customFields(customCount(saved)), [
     { type: 'select', key: 'fallback_min', label: 'Try the next priority when fewer results than', defaultValue: '1',
       options: [{ label: '1 (nothing found)', value: '1' }, { label: '3', value: '3' }, { label: '5', value: '5' }, { label: '10', value: '10' }] },
     { type: 'select', key: 'max_res', label: 'Highest resolution', defaultValue: '2160p',
@@ -78,7 +110,7 @@ function onSettings() {
     { type: 'toggle', key: 'prefer_cz', label: 'Czech/Slovak audio and subtitles first', defaultValue: true },
     { type: 'toggle', key: 'hide_cam', label: 'Hide CAM/TS', defaultValue: true },
     { type: 'toggle', key: 'titulky_subs', label: 'CZ/SK subtitles from Titulky.com', defaultValue: false }
-  ];
+  ]);
 }
 
 // Priority: 1 = always; 2, 3 = only when the higher priorities find too little
@@ -106,10 +138,13 @@ function readSettings(raw) {
     var key = text('key_' + ix.id);
     if (key) indexers.push({ id: ix.id, name: ix.name, url: (TEST.urls && TEST.urls[ix.id]) || ix.url, key: key, priority: prio(ix.id) });
   });
-  var customUrl = text('custom_url');
-  var customKey = text('custom_key');
-  if (customUrl && customKey && /^https?:\/\//i.test(customUrl)) {
-    indexers.push({ id: 'custom', name: text('custom_name') || hostName(customUrl), url: customUrl.replace(/\/+$/, ''), key: customKey, priority: prio('custom') });
+  for (var n = 1, count = customCount(s); n <= count; n++) {
+    var cid = customSlotId(n);
+    var customUrl = text(cid + '_url');
+    var customKey = text(cid + '_key');
+    if (customUrl && customKey && /^https?:\/\//i.test(customUrl)) {
+      indexers.push({ id: cid, name: text(cid + '_name') || hostName(customUrl), url: customUrl.replace(/\/+$/, ''), key: customKey, priority: prio(cid), custom: true });
+    }
   }
 
   var maxRes = ['2160p', '1080p', '720p'].indexOf(text('max_res')) >= 0 ? text('max_res') : '2160p';
@@ -174,10 +209,19 @@ function rememberSearch(key, items, ttl) {
   try { localStorage.setItem('search:index', JSON.stringify(index)); } catch (e) { /* ignore */ }
 }
 
+// Search cache id: a custom slot also carries its address, so changing the
+// URL in the settings doesn't bring back the old indexer's results.
+function cacheId(indexer) {
+  if (!indexer.custom) return indexer.id;
+  var h = 5381;
+  for (var i = 0; i < indexer.url.length; i++) h = ((h << 5) + h + indexer.url.charCodeAt(i)) | 0;
+  return indexer.id + '@' + (h >>> 0).toString(36);
+}
+
 function keyTag(indexer) {
   var h = 5381;
   for (var i = 0; i < indexer.key.length; i++) h = ((h << 5) + h + indexer.key.charCodeAt(i)) | 0;
-  return indexer.id + ':' + (h >>> 0).toString(36);
+  return cacheId(indexer) + ':' + (h >>> 0).toString(36);
 }
 
 function nextUtcMidnight() {
@@ -458,7 +502,7 @@ function imdb7(imdb) {
 async function searchMovie(indexer, imdb) {
   var caps = await getCaps(indexer);
   if (caps.movieParams.length && caps.movieParams.indexOf('imdbid') === -1) return { items: [], via: 'no imdbid' };
-  var key = 'search:' + indexer.id + ':movie:' + imdb;
+  var key = 'search:' + cacheId(indexer) + ':movie:' + imdb;
   var hit = cacheGet(key);
   if (hit) return { items: hit, via: 'cache' };
   var items = await searchPages(indexer, 'movie', { imdbid: imdb7(imdb), cat: '2000' }, MOVIE_PAGES);
@@ -469,7 +513,7 @@ async function searchMovie(indexer, imdb) {
 // Series: imdbid where the indexer supports it, else IMDb → TVmaze → tvdbid,
 // then tvmazeid. Two tries at most, so free daily limits last.
 async function searchEpisode(indexer, imdb, season, episode, getShow) {
-  var key = 'search:' + indexer.id + ':tv:' + imdb + ':' + season + ':' + episode;
+  var key = 'search:' + cacheId(indexer) + ':tv:' + imdb + ':' + season + ':' + episode;
   var hit = cacheGet(key);
   if (hit) return { items: hit, via: 'cache' };
   var caps = await getCaps(indexer);
