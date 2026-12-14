@@ -1,5 +1,5 @@
-// CzechShare 1.1.8 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.22.0 (823f215, parser d6ce21ab9368).
+// CzechShare 1.1.9 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.23.0 (26231cd, parser adf44409882d).
 "use strict";
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res) => function __init() {
@@ -461,7 +461,7 @@ var require_matcher = __commonJS({
       const source = /\sremux\s/.test(n) ? "REMUX" : /\s(bluray|bdrip|brrip|bd)\s/.test(n) ? "BluRay" : /\s(web dl|webdl|webrip|web)\s/.test(n) ? "WEB" : /\s(dvdrip|dvd)\s/.test(n) ? "DVD" : /\shdtv\s/.test(n) ? "HDTV" : null;
       return { resolution, score, codec, audio, hdr, source, cam };
     }
-    var TECH_WORDS = new Set("cz cze czech cesky sk svk slovak en eng english jap jpn japanese cc multi dual dab dabing dabbing dub dubbed tit titulky sub subs forced hd fhd uhd fullhd ultrahd sd bluray bdrip brrip bd remux webrip web dl webdl hdtv dvdrip dvd rip xvid divx hevc avc aac ac3 dts ddp truehd atmos hdr dv extended edition directors cut uncut unrated remastered complete kompletni serie series season sezona rada episode ep epizoda dil cast part mp4 mkv avi vostfr tv ova movie film proper repack internal limited anime capitulo episodio folge odcinek bolum aflevering kvalita dobra pekna prodlouzena rozsirena mpg mpeg wmv ts mov flv m4v webm ddd yeff cam hdcam sbs 3d".split(" "));
+    var TECH_WORDS = new Set("cz cze czech cesky sk svk slovak en eng english jap jpn japanese cc multi dual dab dabing dabbing dub dubbed tit titulky sub subs forced hd fhd uhd fullhd ultrahd sd bluray bdrip brrip bd remux webrip web dl webdl hdtv dvdrip dvd rip xvid divx hevc avc aac ac3 dts ddp truehd atmos hdr dv extended ext edition directors cut uncut unrated remastered complete kompletni serie series season sezona rada episode ep epizoda dil cast part mp4 mkv avi vostfr tv ova movie film proper repack internal limited anime capitulo episodio folge odcinek bolum aflevering kvalita dobra pekna prodlouzena rozsirena mpg mpeg wmv ts mov flv m4v webm ddd yeff cam hdcam sbs 3d".split(" "));
     function afterName(fileName, name) {
       const all = fileTokens(fileName);
       const pos2all = [];
@@ -539,6 +539,7 @@ var require_matcher = __commonJS({
       }
       const hq = afterName(stopAtParen(fileName), shortName);
       if (hq && numberThenTitle(hq.rest, allow || full)) return true;
+      if (hq && /^[1-9]\d{2}$/.test(hq.rest[0] || "") && !(allow || full).has(hq.rest[0]) && /^(s\d{1,2}e\d{1,4}|\d{1,2}x\d{1,4})$/.test(hq.rest[1] || "")) return true;
       if (hq && numberTwoWords(stopAtParen(fileName), hq.rest, allow || full)) return true;
       if (initialsOther(hit.rest, shortName, fullName)) return true;
       const next = hit.rest.find((t) => !(t.length < 2 && /^[a-z]$/.test(t)));
@@ -603,11 +604,11 @@ var require_matcher = __commonJS({
       }
       return false;
     }
-    var NON_VIDEO = /\.(zip|rar|7z|tar|gz|tgz|bz2|xz|iso|img|r\d{2}|\d{3}|srt|ass|ssa|sub|idx|vtt|sup|smi|nfo|txt|doc|docx|pdf|jpg|jpeg|png|gif|webp|bmp|exe|apk|msi|torrent|mp3|flac|m4a|m4b|mka|aax|aac|ogg|opus|wav|wma)$/i;
+    var NON_VIDEO = /\.(part|crdownload|partial|zip|rar|7z|tar|gz|tgz|bz2|xz|iso|img|r\d{2}|\d{3}|srt|ass|ssa|sub|idx|vtt|sup|smi|nfo|txt|doc|docx|pdf|jpg|jpeg|png|gif|webp|bmp|exe|apk|msi|torrent|mp3|flac|m4a|m4b|mka|aax|aac|ogg|opus|wav|wma)$/i;
     function isNonVideo(fileName) {
       return NON_VIDEO.test(String(fileName || "").trim());
     }
-    var DESC_WORDS = new Set("akcni akcia akcny krimi drama thriller scifi sci fi fantasy horor horror komedie komedia rodinny animovany animak dobrodruzny valecny western dokument dokumentarni romanticky mysteriozni zivotopisny sportovni hudebni historicky psychologicky valecne romanticke romanticka romant historicke historicka histor rodinne rodinna animovane animovana dobrodruzne psychologicke psychologicka kriminalni zivotopisne erotic novinky novinka novinkа kino kinorip kinoverze csfd imdb hodnoceni by from upload uploaded rip tvrip hdrip dvdscr screener dvbt dvb koukatelne verze verzia rezie usa uk cr sr".split(" "));
+    var DESC_WORDS = new Set("akcni akcia akcny krimi drama thriller scifi sci fi fantasy horor horror komedie komedia rodinny animovany animak anim animace dobrodruzny valecny western dokument dokumentarni romanticky mysteriozni zivotopisny sportovni hudebni historicky psychologicky valecne romanticke romanticka romant historicke historicka histor rodinne rodinna animovane animovana dobrodruzne psychologicke psychologicka kriminalni zivotopisne erotic novinky novinka novinkа kino kinorip kinoverze csfd imdb hodnoceni by from upload uploaded rip tvrip hdrip dvdscr screener dvbt dvb koukatelne verze verzia rezie usa uk cr sr".split(" "));
     function subtitleNoise(fileName, name, allow, mode) {
       const cleaned = stripLeadingGroups(fileName).replace(/[([{]/g, " qqstopqq ");
       const hit = afterName(cleaned, name);
@@ -2834,6 +2835,7 @@ ${cfg.fs_password}`);
         (b.exact ? 1 : 0) - (a.exact ? 1 : 0) || b.f.size - a.f.size
       );
     }
+    var isExtended = (name) => /extended|director|uncut|unrated|prodlou|rozsir|special.?edition|\bext\b/i.test(M.normalize(name));
     function durationMismatch(plan, it) {
       if (plan.type === "series") {
         if (!plan.epRuntime || !it.info || !it.info.len) return null;
@@ -2843,7 +2845,7 @@ ${cfg.fs_password}`);
       }
       if (plan.type !== "movie" || !plan.runtime || !it.info || !it.info.len) return null;
       const min = it.info.len / 60, rt = plan.runtime;
-      const extended = /extended|director|uncut|unrated|prodlou|rozsir|special.?edition/i.test(M.normalize(it.f.name));
+      const extended = isExtended(it.f.name);
       const lo = rt * 0.8, hi = rt * (extended ? 1.45 : 1.15);
       if (min >= lo && min <= hi) return null;
       return `délka nesedí (${Math.round(min)} min, film ${rt} min)`;
@@ -2871,6 +2873,14 @@ ${cfg.fs_password}`);
       for (const it of items) {
         const r = durationMismatch(plan, it);
         if (r) bad.set(it.f.ident, r);
+      }
+      if (plan.type === "movie" && plan.runtime && bad.size) {
+        const ext = items.filter((it) => lenOf(it) && !bad.has(it.f.ident) && isExtended(it.f.name)).map(lenOf);
+        if (ext.length >= 2) for (const it of items) {
+          const r = bad.get(it.f.ident), len = lenOf(it);
+          if (!r || !len || !/^délka nesedí/.test(r) || len / 60 > plan.runtime * 1.45) continue;
+          if (ext.some((e) => Math.abs(len - e) <= e * 5e-3)) bad.delete(it.f.ident);
+        }
       }
       if (plan.type === "series" && plan.epRuntime && bad.size) {
         const withLen = items.filter(lenOf);
@@ -3914,8 +3924,8 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
 // czechshare/src/plugin.js
 init_timers();
 var E = require_engine();
-var VERSION = "1.1.8";
-var ENGINE_VERSION = true ? "8.22.0" : "dev";
+var VERSION = "1.1.9";
+var ENGINE_VERSION = true ? "8.23.0" : "dev";
 var ASSETS = "https://raw.githubusercontent.com/david325345/webshare-stremio-docker/main/public";
 var ARCHIVE_URL = "https://webshare-stremio.freeddns.org/api/archive";
 function onSettings() {
