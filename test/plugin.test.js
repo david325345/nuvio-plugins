@@ -393,6 +393,7 @@ async function test(name, fn) {
     const count = layout.find((f) => f.key === 'custom_count');
     assert.deepEqual(count.options.map((o) => o.value), ['0', '1', '2', '3', '4', '5']);
     assert.ok(count.description);
+    assert.equal(count.refreshOnChange, true);
     layout = await rt.call({ custom_count: '0' }, 'onSettings', []);
     keys = layout.map((f) => f.key).filter(Boolean);
     assert.ok(!keys.some((k) => /^custom_(name|url|key)$|^custom\d/.test(k)), 'no slots');

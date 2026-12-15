@@ -16,7 +16,7 @@
  * list waits at most a second for it.
  */
 
-var VERSION = '1.5.0';
+var VERSION = '1.5.1';
 
 var TEST = (typeof globalThis.__usenetDirectTest === 'object' && globalThis.__usenetDirectTest) || {};
 
@@ -94,8 +94,8 @@ function onSettings() {
     prioField('ninjacentral', 'NinjaCentral'),
     { type: 'text', key: 'key_drunkenslug', label: 'DrunkenSlug API key', isPassword: true, placeholder: 'drunkenslug.com → Profile' },
     prioField('drunkenslug', 'DrunkenSlug'),
-    { type: 'select', key: 'custom_count', label: 'Custom indexers', defaultValue: '1',
-      description: 'How many custom Newznab indexers to show. Save and open the settings again to get the fields.',
+    { type: 'select', key: 'custom_count', label: 'Custom indexers', defaultValue: '1', refreshOnChange: true,
+      description: 'How many custom Newznab indexers to show. Older Nuvio: save and open the settings again.',
       options: ['0', '1', '2', '3', '4', '5'].map(function (v) { return { label: v, value: v }; }) }
   ].concat(customFields(customCount(saved)), [
     { type: 'select', key: 'fallback_min', label: 'Try the next priority when fewer results than', defaultValue: '1',
