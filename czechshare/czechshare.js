@@ -1,5 +1,5 @@
-// CzechShare 1.1.9 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.23.0 (26231cd, parser adf44409882d).
+// CzechShare 1.1.10 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.24.0 (cab265f, parser 366809b55c54).
 "use strict";
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res) => function __init() {
@@ -579,6 +579,20 @@ var require_matcher = __commonJS({
       const ini = fr ? fr.rest.map((t) => t[0]).join("") : "";
       return !ini.startsWith(rest.slice(0, k).join(""));
     }
+    function oneWordOff(fileName, name) {
+      const nt = tokens(name).filter((t) => !STOPWORDS.has(t));
+      if (nt.length < 6) return null;
+      const ft = fileTokens(fileName).filter((t) => !STOPWORDS.has(t));
+      if (ft.length < nt.length) return null;
+      let diff = -1;
+      for (let i = 0; i < nt.length; i++) {
+        if (ft[i] === nt[i]) continue;
+        if (diff !== -1 || !/^[a-z]{4,}$/.test(ft[i]) || !/^[a-z]{4,}$/.test(nt[i])) return null;
+        diff = i;
+      }
+      if (diff === -1) return null;
+      return tokens(name).map((t) => t === nt[diff] ? ft[diff] : t).join(" ");
+    }
     function wordBeforeOf(fileName, name) {
       const all = fileTokens(fileName), nAll = tokens(name);
       if (!nAll.length) return null;
@@ -777,6 +791,7 @@ var require_matcher = __commonJS({
       wordBeforeOf,
       tokenSeps,
       unescapePct,
+      oneWordOff,
       stripLeadingGroups,
       subtitleNoise,
       isNonVideo,
@@ -2711,6 +2726,14 @@ ${cfg.fs_password}`);
         }
         reason = pe.season !== null && pe.season !== plan.season && pe.episode === plan.episode ? `jiná sezóna (S${pe.season})` : `jiný díl (${pe.season !== null ? "S" + pe.season : ""}E${pe.episode})`;
       }
+      if (reason === "název nesedí" && !f._fixed && !plan.isAnime && plan.year && M.fileYears(f.name).includes(plan.year)) {
+        for (const n of plan.names) {
+          const v = M.oneWordOff(f.name, n.text);
+          if (!v) continue;
+          const j = judgeFile({ ...f, _fixed: true }, { ...plan, names: [{ ...n, text: v, short: false }] });
+          if (j.ok) return { ...j, exact: false, reason: "dlouhý název, jedno jiné slovo" };
+        }
+      }
       if ((reason === "název nesedí" || reason === "jiný podtitul") && !f._fixed) {
         const fx = M.repairName(
           f.name,
@@ -2737,7 +2760,7 @@ ${cfg.fs_password}`);
         else {
           countOlderNamesake(older, j.reason, plan);
           countNewerNamesake(newer, j.reason, plan);
-          if (/^(bez roku \(starší seriál|rok nesedí)/.test(j.reason)) out.rejected.push({ f, why: j.reason });
+          if (j.reason !== "nepřehratelný soubor") out.rejected.push({ f, why: j.reason });
         }
       }
       plan.olderSame = olderSameOf(older);
@@ -2859,13 +2882,17 @@ ${cfg.fs_password}`);
     };
     var near = (a, b, tol) => Math.abs(a - b) <= b * tol;
     function numberAfterName(name, plan) {
+      const copy = /\((\d{1,2})\)\s*(?:\.[a-z0-9]{2,4})?\s*$/i.exec(name);
       for (const n of plan.names) {
         const hit = M.afterName(name, n.text);
-        if (hit && /^\d{1,3}$/.test(hit.rest[0] || "")) return +hit.rest[0];
+        if (!hit || !/^\d{1,3}$/.test(hit.rest[0] || "")) continue;
+        const x = +hit.rest[0];
+        if ([360, 480, 576, 720].includes(x) || copy && +copy[1] === x) continue;
+        return x;
       }
       return null;
     }
-    function durationFilter(plan, items, now = /* @__PURE__ */ new Date()) {
+    function durationFilter(plan, items, now = /* @__PURE__ */ new Date(), rejected = []) {
       const bad = /* @__PURE__ */ new Map();
       const lenOf = (it) => it.info && it.info.len || null;
       const why = (it) => it.why !== void 0 ? it.why : judgeFile(it.f, plan).reason;
@@ -2924,10 +2951,13 @@ ${cfg.fs_password}`);
           }
         }
         const ref = plan.runtime ? plan.runtime * 60 : null;
+        const oursSig = live().filter((it) => lenOf(it) && why(it) !== SIGNED && M.fileYears(it.f.name).includes(plan.year)).map(lenOf);
+        const strictSig = (plan.olderSame || 0) >= NAMESAKE_MIN && oursSig.length >= 3;
         for (const it of live()) {
           if (why(it) !== SIGNED) continue;
           const len = lenOf(it);
-          if (!ref || !len || !(near(len, ref, 0.03) || PAL.some((q) => near(len / ref, q, 0.01)))) {
+          const fits = len && (strictSig ? oursSig.some((l) => near(len, l, 5e-3)) : ref && (near(len, ref, 0.03) || PAL.some((q) => near(len / ref, q, 0.01))));
+          if (!fits) {
             bad.set(it.f.ident, `podpis uploadera, délka nesedí${len ? ` (${Math.round(len / 60)} min)` : " (bez délky)"}`);
           }
         }
@@ -2943,6 +2973,27 @@ ${cfg.fs_password}`);
         }
       }
       if (plan.type === "series") {
+        if (!plan.epRuntime && plan.season >= 1) {
+          for (const it of live()) {
+            const len = lenOf(it);
+            if (len && len > 120 * 60 && !M.episodeRange(it.f.name)) bad.set(it.f.ident, `film místo dílu (${Math.round(len / 60)} min)`);
+          }
+        }
+        if (plan.epRuntime && plan.season && plan.episode && rejected.length) {
+          const epRef = plan.epRuntime * 60;
+          const epRe = new RegExp(`\\bs0*${plan.season} ?e0*${plan.episode}\\b|\\b0*${plan.season}x0*${plan.episode}\\b`);
+          const foreign = rejected.filter((it) => lenOf(it) && /^název nesedí/.test(it.why || "") && epRe.test(M.normalize(it.f.name))).map(lenOf);
+          const good = live().filter((it) => lenOf(it) && near(lenOf(it), epRef, 0.15)).length;
+          if (foreign.length >= 3 && good >= 3) {
+            for (const it of live()) {
+              const len = lenOf(it);
+              if (!len || near(len, epRef, 0.15) || plan.year && M.fileYears(it.f.name).includes(plan.year)) continue;
+              if (foreign.filter((l) => Math.abs(l - len) <= 2).length >= 3) {
+                bad.set(it.f.ident, `délka cizího seriálu (${Math.round(len / 60)} min, díl ${plan.epRuntime} min)`);
+              }
+            }
+          }
+        }
         for (const it of live()) {
           if (why(it) !== OWN_NAME) continue;
           const len = lenOf(it), r = M.episodeRange(it.f.name);
@@ -3018,6 +3069,21 @@ ${cfg.fs_password}`);
       return cand.filter((it) => clean.get(it) && ours.some((l) => near(lenOf(it), l, tol)) && !refs.some((l) => near(lenOf(it), l, 0.02))).map((it) => ({ ...it, exact: false, why: RESCUED }));
     }
     var RESCUED = "bez roku, délka sedí na náš seriál";
+    var CONCERT = /\b(tour|live|concert|koncert)\b/;
+    function rescueSubtitleMovie(plan, items, rejected) {
+      if (plan.type !== "movie" || !plan.year || !plan.runtime || plan.coll || plan.hasColl) return [];
+      const lenOf = (it) => it.info && it.info.len || null;
+      const ref = plan.runtime * 60, texts = plan.names.map((n) => n.text);
+      const others = items.map(lenOf).filter(Boolean);
+      return rejected.filter((it) => {
+        const len = lenOf(it);
+        return it.why === "jiný podtitul" && len && M.fileYears(it.f.name).includes(plan.year) && !CONCERT.test(M.normalize(it.f.name)) && plan.names.some((n) => !n.short && M.titleMatches(it.f.name, n.text, texts, plan.year)) && near(len, ref, 0.015) && (others.length < 2 || others.some((l) => near(len, l, 2e-3)));
+      }).map((it) => ({ ...it, exact: true, why: SUBTITLE_RESCUED }));
+    }
+    var SUBTITLE_RESCUED = "jiný podtitul, rok a délka sedí";
+    function rescueFiles(plan, items, rejected) {
+      return [...rescueOlderSeries(plan, items, rejected), ...rescueSubtitleMovie(plan, items, rejected)];
+    }
     var fileCache = new PersistentCache("files", 2e5);
     _setInterval(() => fileCache.save(), 2 * 60 * 1e3).unref();
     async function fetchFileInfo(cfg, ident) {
@@ -3263,9 +3329,9 @@ ${cfg.fs_password}`);
           const fi = lenFromSearch(it.f) ? null : fileCache.get(it.f.ident);
           return { ...it, info: lenFromSearch(it.f) ? { len: it.f.len } : fi || null };
         }).filter((it) => it.info && it.info.len && it.info.ok !== false);
-        const rescued = rescueOlderSeries(plan, playable, rejected);
+        const rescued = rescueFiles(plan, playable, rejected);
         if (rescued.length) playable.push(...rescued);
-        const durationBad = durationFilter(plan, playable);
+        const durationBad = durationFilter(plan, playable, /* @__PURE__ */ new Date(), rejected);
         ranked = rankFiles(expandHellspy(capHellspy(dedupeBySize(rankFiles(playable.filter((it) => !durationBad.has(it.f.ident))), false, dupes), HS_MAX_FILES)));
         const sendMax = plan.type === "movie" ? 30 : 25;
         if (!degraded && ranked.length) lastFull.set(key, ranked.slice(0, sendMax + 10), 24 * H);
@@ -3882,7 +3948,10 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
       numberAfterName,
       durationFilter,
       rescueOlderSeries,
+      rescueSubtitleMovie,
+      rescueFiles,
       RESCUED,
+      SUBTITLE_RESCUED,
       fileCache,
       fetchFileInfo,
       enrichFiles,
@@ -3924,8 +3993,8 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
 // czechshare/src/plugin.js
 init_timers();
 var E = require_engine();
-var VERSION = "1.1.9";
-var ENGINE_VERSION = true ? "8.23.0" : "dev";
+var VERSION = "1.1.10";
+var ENGINE_VERSION = true ? "8.24.0" : "dev";
 var ASSETS = "https://raw.githubusercontent.com/david325345/webshare-stremio-docker/main/public";
 var ARCHIVE_URL = "https://webshare-stremio.freeddns.org/api/archive";
 function onSettings() {
