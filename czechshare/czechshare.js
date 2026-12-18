@@ -1,5 +1,5 @@
-// CzechShare 1.1.10 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.24.0 (cab265f, parser 366809b55c54).
+// CzechShare 1.1.11 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.25.0 (c54c3bf, parser 204cac62cda3).
 "use strict";
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res) => function __init() {
@@ -325,14 +325,17 @@ var require_matcher = __commonJS({
         if (h && h.start === 0) return true;
       }
       const pre = prefix.join(" ");
+      const ours = new Set((others || []).flatMap((o) => nameTokens(o || "")));
       return (others || []).some((o) => {
         if (!o || o === name) return false;
         const h = afterName(pre, o);
-        return !!h && h.start === 0;
+        if (!h || h.start !== 0) return false;
+        const mi = h.rest.findIndex((t) => /^(s\d{1,2}e\d{1,4}|\d{1,2}x\d{1,4})$/.test(t));
+        return !(mi > 0 && h.rest.slice(0, mi).some((t) => !PREFIX_OK.test(t) && !ROMAN_ANY.test(t) && !PREFIX_NOISE.has(t) && !ours.has(t)));
       });
     }
     var PREPOSITIONS = new Set("na v ve z ze za do po o u ke s se od pro pod nad pred".split(" "));
-    var PREFIX_NOISE = /* @__PURE__ */ new Set(["novinka", "novinky", "fv", "mkv", "avi", "mp4"]);
+    var PREFIX_NOISE = /* @__PURE__ */ new Set(["novinka", "novinky", "fv", "mkv", "avi", "mp4", "tit", "titulky", "cz", "sk", "dabing", "dab"]);
     var PREFIX_OK = /^(\d{1,4}|s\d{1,2}(e\d{1,4})?|e\d{1,4}|ep\d{0,4}|\d{1,2}x\d{1,4})$/;
     var ROMAN_ANY = /^(i{1,3}|iv|v|vi{1,3}|ix|x)$/;
     var PREFIX_BAD = new Set("inside behind making becoming beyond lego untold secret secrets return revisiting remembering uncovering unmasking reliving decoding history story truth road after before ultimate complete official unofficial tribute parody honest pitch skutecna skutecny skutecne real true".split(" "));
@@ -2531,7 +2534,7 @@ ${cfg.fs_password}`);
       if (!v) return plan;
       return { ...plan, names: v.names, allow: /* @__PURE__ */ new Set([...plan.allow || [], ...v.extraAllow]) };
     }
-    var BONUS_RE = /(?:^|\s)(menu|end ?card|nc ?op\d*|nc ?ed\d*|creditless|textless|trailer|teaser)(?=\s|$)/;
+    var BONUS_RE = /(?:^|\s)(menu|end ?card|nc ?op\d*|nc ?ed\d*|creditless|textless|trailer|teaser|official (?:music )?video|music video|videoclip|official audio|lyric video|lyrics)(?=\s|$)/;
     function bonusWord(name, plan) {
       const m = M.normalize(name).match(BONUS_RE);
       if (!m) return null;
@@ -3993,8 +3996,8 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
 // czechshare/src/plugin.js
 init_timers();
 var E = require_engine();
-var VERSION = "1.1.10";
-var ENGINE_VERSION = true ? "8.24.0" : "dev";
+var VERSION = "1.1.11";
+var ENGINE_VERSION = true ? "8.25.0" : "dev";
 var ASSETS = "https://raw.githubusercontent.com/david325345/webshare-stremio-docker/main/public";
 var ARCHIVE_URL = "https://webshare-stremio.freeddns.org/api/archive";
 function onSettings() {
