@@ -1,14 +1,19 @@
 /*
  * Usenet Direct — Nuvio plugin for Apple TV (Nuvio Usenet).
  *
- * Searches Newznab indexers (NZBGeek, altHUB, Usenet-Crawler, DogNZB and one
- * custom indexer) by IMDb id and returns streams with `nzbUrl`, which Nuvio
- * Usenet on Apple TV plays straight from your usenet server. Everything runs
- * on the Apple TV: your indexer keys never leave it except to the indexer.
+ * Searches Newznab indexers (NZBGeek, altHUB, Usenet-Crawler, DogNZB,
+ * NinjaCentral, DrunkenSlug, up to ten custom ones, NZBHydra2 and Prowlarr
+ * included) by IMDb id, or by title when the id finds nothing, and returns
+ * streams with `nzbUrl`, which Nuvio Usenet on Apple TV plays straight from
+ * your usenet server. Season packs come with `fileMustInclude`, so Nuvio plays
+ * the episode from the pack. Anime comes with the IMDb id that Nuvio converts
+ * from AniList, MyAnimeList and Kitsu ids with its offline tables (Convert
+ * IDs for Other Add-ons). Everything runs on the Apple TV: your indexer keys
+ * never leave it except to the indexer.
  *
  * Plugin API (Nuvio): getStreams(tmdbId, mediaType, season, episode) and
  * onSettings(). Apple TV extensions used here: a fifth getStreams argument
- * with { imdbId }, onVerify(settings), localStorage and `nzbUrl` results.
+ * with { imdbId, videoId }, onVerify(settings), localStorage and `nzbUrl` results.
  *
  * Optional: Czech/Slovak subtitle marks from the Titulky.com add-on. Its API
  * gets the release names (no keys, nothing about you; up to 30 requests a
@@ -16,7 +21,7 @@
  * list waits at most a second for it.
  */
 
-var VERSION = '1.5.1';
+var VERSION = '1.6.0';
 
 var TEST = (typeof globalThis.__usenetDirectTest === 'object' && globalThis.__usenetDirectTest) || {};
 
@@ -28,8 +33,10 @@ var INDEXERS = [
   { id: 'ninjacentral', name: 'NinjaCentral', url: 'https://ninjacentral.co.za/api' },
   { id: 'drunkenslug', name: 'DrunkenSlug', url: 'https://drunkenslug.com/api' }
 ];
-var MAX_CUSTOM = 5;
+var MAX_CUSTOM = 10;
 var TVMAZE = TEST.tvmaze || 'https://api.tvmaze.com';
+// Title and year for the title search (public, no key).
+var CINEMETA = TEST.cinemeta || 'https://v3-cinemeta.strem.io';
 var TITULKY_FLAGS = TEST.titulky || 'https://stremio-titulky.freeddns.org/api/flags';
 var TITULKY_TIMEOUT = TEST.titulkyTimeout || 1000;
 var TITULKY_TTL = 10 * 60 * 1000;
@@ -45,6 +52,13 @@ var CAPS_TTL = DAY;
 var CAPS_FAIL_TTL = 10 * 60 * 1000;
 var TVMAZE_HIT_TTL = 90 * DAY;
 var TVMAZE_MISS_TTL = 7 * DAY;
+// A season search finds the season packs for every episode of it: kept longer.
+var SEASON_TTL = 6 * HOUR;
+var META_TTL = 30 * DAY;
+var META_MISS_TTL = DAY;
+// HTTP 429 without a daily-limit message: a short pause, as long as Retry-After says.
+var RATE_PAUSE = 60 * 1000;
+var RATE_PAUSE_MAX = 15 * 60 * 1000;
 var MAX_CACHED_SEARCHES = 40;
 var MOVIE_PAGES = 2;
 var GB = 1024 * 1024 * 1024;
@@ -95,8 +109,8 @@ function onSettings() {
     { type: 'text', key: 'key_drunkenslug', label: 'DrunkenSlug API key', isPassword: true, placeholder: 'drunkenslug.com → Profile' },
     prioField('drunkenslug', 'DrunkenSlug'),
     { type: 'select', key: 'custom_count', label: 'Custom indexers', defaultValue: '1', refreshOnChange: true,
-      description: 'How many custom Newznab indexers to show. Older Nuvio: save and open the settings again.',
-      options: ['0', '1', '2', '3', '4', '5'].map(function (v) { return { label: v, value: v }; }) }
+      description: 'How many custom Newznab indexers to show (NZBHydra2 and Prowlarr too). Older Nuvio: save and open the settings again.',
+      options: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'].map(function (v) { return { label: v, value: v }; }) }
   ].concat(customFields(customCount(saved)), [
     { type: 'select', key: 'fallback_min', label: 'Try the next priority when fewer results than', defaultValue: '1',
       options: [{ label: '1 (nothing found)', value: '1' }, { label: '3', value: '3' }, { label: '5', value: '5' }, { label: '10', value: '10' }] },
@@ -106,8 +120,14 @@ function onSettings() {
     { type: 'select', key: 'max_results', label: 'Results per indexer', defaultValue: '20',
       options: ['10', '20', '30', '50'] },
     { type: 'text', key: 'max_movie_gb', label: 'Max movie size (GB)', placeholder: 'no limit' },
-    { type: 'text', key: 'max_episode_gb', label: 'Max episode size (GB)', placeholder: 'no limit' },
-    { type: 'toggle', key: 'prefer_cz', label: 'Czech/Slovak audio and subtitles first', defaultValue: true },
+    { type: 'text', key: 'max_episode_gb', label: 'Max episode size (GB)', placeholder: 'no limit', description: 'Season packs are not limited: Nuvio downloads only the episode from them.' },
+    { type: 'toggle', key: 'season_packs', label: 'Season packs', defaultValue: true,
+      description: 'Also search the whole season and offer its packs; Nuvio plays the episode from the pack. One more request per season and indexer, kept for 6 hours.' },
+    { type: 'toggle', key: 'title_search', label: 'Search by title when the id finds nothing', defaultValue: true,
+      description: 'One more request, only when the IMDb/TVDB search found nothing or the indexer can\'t search by id.' },
+    { type: 'select', key: 'sort', label: 'Order', defaultValue: 'standard', options: SORT_OPTIONS },
+    { type: 'select', key: 'prefer_lang', label: 'Preferred language first', defaultValue: saved.prefer_cz === false || saved.prefer_cz === 'false' ? 'none' : 'cs',
+      description: 'Releases with this audio go first, then with its subtitles.', options: PREF_LANG_OPTIONS },
     { type: 'toggle', key: 'hide_cam', label: 'Hide CAM/TS', defaultValue: true },
     { type: 'toggle', key: 'titulky_subs', label: 'CZ/SK subtitles from Titulky.com', defaultValue: false }
   ]);
@@ -147,6 +167,12 @@ function readSettings(raw) {
     }
   }
 
+  // Preferred language: the old Czech/Slovak switch until the new choice is saved.
+  var lang = text('prefer_lang');
+  if (!PREF_LANG_NAMES[lang] && lang !== 'none') lang = bool('prefer_cz', true) ? 'cs' : 'none';
+  var sort = text('sort');
+  if (!SORT_PRESETS[sort]) sort = 'standard';
+
   var maxRes = ['2160p', '1080p', '720p'].indexOf(text('max_res')) >= 0 ? text('max_res') : '2160p';
   var order = ['2160p', '1080p', '720p'];
   var res = order.slice(order.indexOf(maxRes));
@@ -160,12 +186,24 @@ function readSettings(raw) {
     max: isFinite(max) && max > 0 ? Math.min(max, 100) : 20,
     maxMovieGb: number('max_movie_gb'),
     maxEpisodeGb: number('max_episode_gb'),
-    preferCz: bool('prefer_cz', true),
+    preferLang: lang === 'none' ? '' : lang,
+    preferCz: lang === 'cs',
+    sort: sort,
+    seasonPacks: bool('season_packs', true),
+    titleSearch: bool('title_search', true),
     hideCam: bool('hide_cam', true),
     titulkySubs: bool('titulky_subs', false),
     fallbackMin: fallbackMin >= 1 && fallbackMin <= 10 ? fallbackMin : 1
   };
 }
+
+var PREF_LANG_NAMES = {
+  cs: 'Czech/Slovak', de: 'German', fr: 'French', es: 'Spanish', it: 'Italian', pl: 'Polish',
+  hu: 'Hungarian', nl: 'Dutch', pt: 'Portuguese', ru: 'Russian', ja: 'Japanese'
+};
+var PREF_LANG_OPTIONS = [{ label: 'No preference', value: 'none' }].concat(Object.keys(PREF_LANG_NAMES).map(function (code) {
+  return { label: PREF_LANG_NAMES[code], value: code };
+}));
 
 function hostName(url) {
   try { return new URL(url).hostname.replace(/^api\./, ''); } catch (e) { return 'Indexer'; }
@@ -319,6 +357,10 @@ function parseItem(block) {
   }
   if (guid && !/^[A-Za-z0-9_-]{6,64}$/.test(guid)) guid = null;
 
+  // The indexer behind an aggregator: NZBHydra2 sends it as an attribute,
+  // Prowlarr as an element of its own.
+  var via = one('hydraindexername') || elementText(block, 'prowlarrindexer') || null;
+
   var size = toInt(one('size'));
   if (size === null) size = toInt(enc.length);
   var pub = toDateMs(one('usenetdate'));
@@ -336,7 +378,8 @@ function parseItem(block) {
     season: toInt(one('season')),
     episode: toInt(one('episode')),
     languages: (attrs.language || []).map(function (s) { return s.trim(); }).filter(Boolean),
-    subs: (attrs.subs || []).map(function (s) { return s.trim(); }).filter(Boolean)
+    subs: (attrs.subs || []).map(function (s) { return s.trim(); }).filter(Boolean),
+    via: via ? via.trim() : null
   };
 }
 
@@ -373,7 +416,17 @@ function parseCaps(xml) {
     var a = m ? tagAttrs(m[1]) : {};
     return (a.supportedParams || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
   };
-  return { tvParams: params('tv-search'), movieParams: params('movie-search') };
+  var generic = xml.match(/<search\b([^>]*?)\/?>/i);
+  var g = generic ? tagAttrs(generic[1]) : {};
+  var server = xml.match(/<server\b([^>]*?)\/?>/i);
+  return {
+    // NZBHydra2 and Prowlarr say who they are here.
+    server: server ? (tagAttrs(server[1]).title || null) : null,
+    tvParams: params('tv-search'),
+    movieParams: params('movie-search'),
+    // Generic `t=search&q=…`, for the title search when the TV/movie search can't take a title.
+    search: !generic || !/^no$/i.test(g.available || '')
+  };
 }
 
 // ---------------------------------------------------------------- client
@@ -397,8 +450,14 @@ function request(indexer, params, timeoutMs) {
     return res.text().then(function (body) {
       clearTimeout(timer);
       if (!res.ok) {
-        var err = parseError(body);
-        throw err || new NewznabError(res.status === 429 ? 429 : 900, 'HTTP ' + res.status);
+        var err = parseError(body) || new NewznabError(res.status === 429 ? 429 : 900, res.status === 429 ? 'Too many requests (HTTP 429)' : 'HTTP ' + res.status);
+        // HTTP 429 is a pause for a while (NZBHydra2, Prowlarr, Cloudflare), not
+        // the end of the day, unless the indexer says its daily limit is used up.
+        if (res.status === 429 && !/daily|per day|limit reached|api limit|grab limit|request limit/i.test(err.description || '')) {
+          var retry = parseInt(res.headers.get('retry-after'), 10);
+          err.pauseMs = Math.min(retry > 0 ? retry * 1000 : RATE_PAUSE, RATE_PAUSE_MAX);
+        }
+        throw err;
       }
       return body;
     });
@@ -408,9 +467,13 @@ function request(indexer, params, timeoutMs) {
   });
 }
 
-function isBlocked(indexer) {
-  var until = cacheGet('blocked:' + keyTag(indexer));
-  return Boolean(until && until > Date.now());
+// The pause, when the indexer is paused: { until, rate } (rate: a short pause
+// after HTTP 429; otherwise the daily limit, until midnight UTC). Older
+// versions stored just the time.
+function blockedUntil(indexer) {
+  var entry = cacheGet('blocked:' + keyTag(indexer));
+  var until = typeof entry === 'number' ? entry : entry && entry.until;
+  return until && until > Date.now() ? { until: until, rate: Boolean(entry && entry.rate) } : null;
 }
 
 function blockUntilMidnight(indexer) {
@@ -418,18 +481,34 @@ function blockUntilMidnight(indexer) {
   cacheSet('blocked:' + keyTag(indexer), until, until - Date.now());
 }
 
+function pauseIndexer(indexer, ms) {
+  var current = blockedUntil(indexer);
+  var until = Date.now() + ms;
+  // A pause only ever gets longer: a short one never ends the daily limit early.
+  if (current && current.until >= until) return;
+  cacheSet('blocked:' + keyTag(indexer), { until: until, rate: true }, ms);
+}
+
 function noteError(indexer, e) {
-  if (e instanceof NewznabError && e.isLimit()) blockUntilMidnight(indexer);
+  if (e instanceof NewznabError && e.pauseMs) pauseIndexer(indexer, e.pauseMs);
+  else if (e instanceof NewznabError && e.isLimit()) blockUntilMidnight(indexer);
   throw e;
 }
 
+function blockedError(block) {
+  if (!block.rate) return new NewznabError(429, 'Daily limit reached (skipped until midnight UTC)');
+  return new NewznabError(429, 'Too many requests (paused for ' + Math.max(1, Math.ceil((block.until - Date.now()) / 1000)) + ' s)');
+}
+
 async function searchPages(indexer, kind, query, maxPages) {
-  if (isBlocked(indexer)) throw new NewznabError(429, 'Daily limit reached (skipped until midnight UTC)');
+  var block = blockedUntil(indexer);
+  if (block) throw blockedError(block);
   var items = [];
   var seen = {};
   var limit = 100;
   for (var page = 0; page < maxPages; page++) {
-    var params = Object.assign({ t: kind === 'movie' ? 'movie' : 'tvsearch', apikey: indexer.key, extended: 1, limit: limit, offset: page * limit }, query);
+    var t = kind === 'search' ? 'search' : kind === 'movie' ? 'movie' : 'tvsearch';
+    var params = Object.assign({ t: t, apikey: indexer.key, extended: 1, limit: limit, offset: page * limit }, query);
     var r;
     try {
       r = parseSearch(await request(indexer, params));
@@ -499,44 +578,194 @@ function imdb7(imdb) {
   return String(parseInt(String(imdb).replace(/^tt/, ''), 10)).padStart(7, '0');
 }
 
-async function searchMovie(indexer, imdb) {
+// Title and year from Cinemeta, for the title search.
+async function titleInfo(imdb, type) {
+  var key = 'meta:' + imdb;
+  var hit = cacheGet(key);
+  if (hit !== undefined) return hit.miss ? null : hit;
+  var controller = new AbortController();
+  var timer = setTimeout(function () { controller.abort(); }, 8000);
+  try {
+    var res = await fetch(CINEMETA + '/meta/' + (type === 'movie' ? 'movie' : 'series') + '/' + encodeURIComponent(imdb) + '.json', {
+      headers: { Accept: 'application/json' }, signal: controller.signal
+    });
+    if (!res.ok) throw new Error('Cinemeta HTTP ' + res.status);
+    var data = await res.json();
+    var meta = data && data.meta;
+    var year = meta && toInt(meta.year || meta.releaseInfo);
+    if (!meta || !meta.name) {
+      cacheSet(key, { miss: true }, META_MISS_TTL);
+      return null;
+    }
+    var entry = { name: String(meta.name), year: year && year > 1800 ? year : null };
+    cacheSet(key, entry, META_TTL);
+    return entry;
+  } catch (e) {
+    console.warn('Cinemeta lookup failed for ' + imdb + ': ' + (e && e.message));
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// For queries and comparing: no accents, apostrophes or punctuation.
+function plainName(text) {
+  return String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/&/g, ' and ').replace(/['’`]/g, '').replace(/[^A-Za-z0-9]+/g, ' ').trim();
+}
+
+// A title search finds other titles too: the release must start with the name,
+// then the year (movies, ±1) or the season (series).
+function titleMatches(title, info, req) {
+  if (!info) return false;
+  var name = plainName(info.name).toLowerCase();
+  var release = plainName(cleanTitle(title)).toLowerCase();
+  if (!name || release.indexOf(name + ' ') !== 0) return false;
+  var rest = release.slice(name.length + 1);
+  if (req.type === 'movie') {
+    // The year right after the name; only edition words may come between.
+    var y = rest.match(/^(?:(?:extended|imax|remastered|uncut|unrated|theatrical|directors|cut|edition|special) ){0,3}((?:19|20)\d\d)\b/);
+    return Boolean(y) && (!info.year || Math.abs(parseInt(y[1], 10) - info.year) <= 1);
+  }
+  return /^(?:(?:19|20)\d\d )?(?:[a-z]{2} )?(?:s\d|season \d|\d{1,2}x\d)/.test(rest);
+}
+
+function markByTitle(items) {
+  items.forEach(function (it) { it.byTitle = true; });
+  return items;
+}
+
+async function searchMovie(indexer, req, ctx) {
+  var imdb = req.imdb;
   var caps = await getCaps(indexer);
-  if (caps.movieParams.length && caps.movieParams.indexOf('imdbid') === -1) return { items: [], via: 'no imdbid' };
+  var canId = !caps.movieParams.length || caps.movieParams.indexOf('imdbid') >= 0;
   var key = 'search:' + cacheId(indexer) + ':movie:' + imdb;
   var hit = cacheGet(key);
   if (hit) return { items: hit, via: 'cache' };
-  var items = await searchPages(indexer, 'movie', { imdbid: imdb7(imdb), cat: '2000' }, MOVIE_PAGES);
-  rememberSearch(key, items, items.length ? SEARCH_TTL : EMPTY_TTL);
-  return { items: items, via: 'imdbid' };
-}
-
-// Series: imdbid where the indexer supports it, else IMDb → TVmaze → tvdbid,
-// then tvmazeid. Two tries at most, so free daily limits last.
-async function searchEpisode(indexer, imdb, season, episode, getShow) {
-  var key = 'search:' + cacheId(indexer) + ':tv:' + imdb + ':' + season + ':' + episode;
-  var hit = cacheGet(key);
-  if (hit) return { items: hit, via: 'cache' };
-  var caps = await getCaps(indexer);
-  var attempts = [];
-  if (caps.tvParams.indexOf('imdbid') >= 0) attempts.push(['imdbid', function () { return imdb7(imdb); }]);
-  if (caps.tvParams.indexOf('tvdbid') >= 0) attempts.push(['tvdbid', async function () { var s = await getShow(); return s && s.tvdb; }]);
-  if (caps.tvParams.indexOf('tvmazeid') >= 0) attempts.push(['tvmazeid', async function () { var s = await getShow(); return s && s.tvmaze; }]);
-
-  var tried = 0;
-  var via = 'no id';
   var items = [];
-  for (var i = 0; i < attempts.length && tried < 2; i++) {
-    var value = await attempts[i][1]();
-    if (!value) continue;
-    tried++;
-    via = attempts[i][0];
-    var query = { season: season, ep: episode, cat: '5000' };
-    query[attempts[i][0]] = value;
-    items = await searchPages(indexer, 'tv', query, 1);
-    if (items.length) break;
+  var via = 'no imdbid';
+  if (canId) {
+    items = await searchPages(indexer, 'movie', { imdbid: imdb7(imdb), cat: '2000' }, MOVIE_PAGES);
+    via = 'imdbid';
+  }
+  if (!items.length && ctx.settings.titleSearch) {
+    var info = await ctx.getTitle();
+    if (info) {
+      var q = plainName(info.name);
+      items = caps.movieParams.indexOf('q') >= 0 || caps.fallback
+        ? await searchPages(indexer, 'movie', { q: q, cat: '2000' }, 1)
+        : caps.search !== false ? await searchPages(indexer, 'search', { q: q + (info.year ? ' ' + info.year : '') }, 1) : [];
+      markByTitle(items);
+      via = canId ? via + ' → title' : 'title';
+    }
   }
   rememberSearch(key, items, items.length ? SEARCH_TTL : EMPTY_TTL);
   return { items: items, via: via };
+}
+
+function pad2(n) { return String(n).padStart(2, '0'); }
+
+// The id searches a series can use on this indexer: imdbid, else IMDb →
+// TVmaze → tvdbid, then tvmazeid.
+function seriesAttempts(caps, req, getShow) {
+  var attempts = [];
+  if (caps.tvParams.indexOf('imdbid') >= 0) attempts.push(['imdbid', function () { return imdb7(req.imdb); }]);
+  if (caps.tvParams.indexOf('tvdbid') >= 0) attempts.push(['tvdbid', async function () { var s = await getShow(); return s && s.tvdb; }]);
+  if (caps.tvParams.indexOf('tvmazeid') >= 0) attempts.push(['tvmazeid', async function () { var s = await getShow(); return s && s.tvmaze; }]);
+  return attempts;
+}
+
+// By title: the TV search with q, season and ep where the indexer has them,
+// otherwise the generic search with "Name S04E02" (or "Name S04" for a season).
+async function seriesByTitle(indexer, caps, req, ctx, wholeSeason) {
+  var info = await ctx.getTitle();
+  if (!info) return null;
+  var q = plainName(info.name);
+  var tv = caps.tvParams;
+  var items;
+  if (caps.fallback || (tv.indexOf('q') >= 0 && tv.indexOf('season') >= 0 && (wholeSeason || tv.indexOf('ep') >= 0))) {
+    var query = { q: q, season: req.season, cat: '5000' };
+    if (!wholeSeason) query.ep = req.episode;
+    items = await searchPages(indexer, 'tv', query, 1);
+  } else if (caps.search !== false) {
+    items = await searchPages(indexer, 'search', { q: q + ' S' + pad2(req.season) + (wholeSeason ? '' : 'E' + pad2(req.episode)) }, 1);
+  } else {
+    return null;
+  }
+  return markByTitle(items);
+}
+
+// Series: the episode by id (two tries at most, so free daily limits last),
+// by title when the ids find nothing, and the whole season for its packs.
+async function searchEpisode(indexer, req, ctx) {
+  var key = 'search:' + cacheId(indexer) + ':tv:' + req.imdb + ':' + req.season + ':' + req.episode;
+  var caps = await getCaps(indexer);
+  var attempts = seriesAttempts(caps, req, ctx.getShow);
+  var episodeSearch = (async function () {
+    var hit = cacheGet(key);
+    if (hit) return { items: hit, via: 'cache' };
+    var tried = 0;
+    var via = 'no id';
+    var items = [];
+    for (var i = 0; i < attempts.length && tried < 2; i++) {
+      var value = await attempts[i][1]();
+      if (!value) continue;
+      tried++;
+      via = attempts[i][0];
+      var query = { season: req.season, ep: req.episode, cat: '5000' };
+      query[attempts[i][0]] = value;
+      items = await searchPages(indexer, 'tv', query, 1);
+      if (items.length) break;
+    }
+    if (!items.length && ctx.settings.titleSearch) {
+      var byTitle = await seriesByTitle(indexer, caps, req, ctx, false);
+      if (byTitle) { items = byTitle; via = tried ? via + ' → title' : 'title'; }
+    }
+    rememberSearch(key, items, items.length ? SEARCH_TTL : EMPTY_TTL);
+    return { items: items, via: via };
+  })();
+  var seasonSearch = ctx.settings.seasonPacks ? searchSeason(indexer, caps, attempts, req, ctx) : Promise.resolve([]);
+  // A failed season search never hides the episode's own results.
+  var results = await Promise.all([episodeSearch, seasonSearch.catch(function () { return []; })]);
+  var episode = results[0];
+  var seen = {};
+  var items = episode.items.filter(function (it) { seen[it.guid] = true; return true; });
+  results[1].forEach(function (it) { if (!seen[it.guid]) { seen[it.guid] = true; items.push(it); } });
+  return { items: items, via: episode.via + (results[1].length ? ' + season' : '') };
+}
+
+// The whole season (no `ep`): its packs, kept for 6 hours so the other
+// episodes of the season don't ask again. One request: by the first id this
+// indexer can use, by title only when it can't use any (and the title search is on).
+async function searchSeason(indexer, caps, attempts, req, ctx) {
+  var key = 'search:' + cacheId(indexer) + ':season:' + req.imdb + ':' + req.season;
+  var hit = cacheGet(key);
+  if (hit) return hit;
+  var items = [];
+  var byId = false;
+  for (var i = 0; i < attempts.length; i++) {
+    var value = await attempts[i][1]();
+    if (!value) continue;
+    var query = { season: req.season, cat: '5000' };
+    query[attempts[i][0]] = value;
+    items = await searchPages(indexer, 'tv', query, 1);
+    byId = true;
+    break;
+  }
+  if (!byId && ctx.settings.titleSearch) items = (await seriesByTitle(indexer, caps, req, ctx, true)) || [];
+  rememberSearch(key, items, items.length ? SEASON_TTL : EMPTY_TTL);
+  return items;
+}
+
+// ---------------------------------------------------------------- anime
+
+// An anime id that reached the plugin unconverted (kitsu:11469:5, mal:…).
+// Nuvio converts these to the IMDb id with TheTVDB's season and episode from
+// its own offline tables when the source's anime integration is on, so the
+// plugin keeps no anime tables of its own.
+function animeId(text) {
+  var m = String(text || '').match(/^(kitsu|mal|anilist|anidb):(\d+)(?::(\d+))?$/i);
+  return m ? { source: m[1].toLowerCase(), id: m[2], episode: m[3] ? parseInt(m[3], 10) : null } : null;
 }
 
 // ---------------------------------------------------------------- releases
@@ -715,8 +944,30 @@ function matchesRequest(item, req) {
   return new RegExp('(?:^|[^a-z0-9])s' + s + '[ ._-]?e' + e + '(?![0-9]|[ ._-]?e\\d)', 'i').test(item.title);
 }
 
+// A season pack with the requested episode: the season without an episode
+// (S04, Season 4, S04.Complete) or a range of seasons that has it (S01-S08).
+function packMatches(item, req) {
+  if (req.type === 'movie' || item.episode !== null) return false;
+  var t = cleanTitle(item.title).replace(/[._]/g, ' ');
+  // An episode, a range of episodes or a part of the season is not the whole season.
+  if (/(?:^|[^a-z0-9])s\d{1,3}[ -]?e\d|(?:^|[^a-z0-9])\d{1,2}x\d{2}(?!\d)|\b(?:ep|episode)[ .]?\d/i.test(t)) return false;
+  var range = t.match(/(?:^|[^a-z0-9])s(\d{1,2})[ ]?-[ ]?s?(\d{1,2})(?![0-9])/i);
+  if (range) return req.season >= parseInt(range[1], 10) && req.season <= parseInt(range[2], 10);
+  if (item.season !== null && item.season !== req.season) return false;
+  return new RegExp('(?:^|[^a-z0-9])(?:s0*' + req.season + '|season ?0*' + req.season + ')(?![0-9])', 'i').test(t);
+}
+
+// The episode's file in a pack, as `fileMustInclude` (a case-insensitive regex in Nuvio).
+function episodePattern(req) {
+  var s = String(req.season), e = String(req.episode);
+  return '(?:^|[^a-z0-9])s0*' + s + '[ ._-]?e0*' + e + '(?![0-9])|(?:^|[^0-9])0*' + s + 'x0*' + e + '(?![0-9])';
+}
+
+// One upload: the same release name and size (in 20 MB steps).
+function releaseKey(it) { return cleanTitle(it.title).toLowerCase() + '|' + Math.round(it.size / (20 * 1024 * 1024)); }
+
 function dedupe(items) {
-  var keyOf = function (it) { return cleanTitle(it.title).toLowerCase() + '|' + Math.round(it.size / (20 * 1024 * 1024)); };
+  var keyOf = releaseKey;
   var best = {};
   items.forEach(function (it) {
     var k = keyOf(it);
@@ -725,7 +976,27 @@ function dedupe(items) {
   return items.filter(function (it) { return best[keyOf(it)] === it; });
 }
 
-function enrich(item) {
+// Other preferred languages in release names: audio, or subtitles when
+// followed by "subs" (GERMAN.SUBBED, NLSubs).
+var LANG_WORDS = {
+  de: 'german|deutsch|ger', fr: 'french|truefrench|vff|vfq|vf2|vfi', es: 'spanish|castellano|espanol|latino|spa',
+  it: 'italian|ita', pl: 'polish|pldub|pl', hu: 'hungarian|hun', nl: 'dutch|flemish|nl',
+  pt: 'portuguese|dublado|ptbr|pt br|por', ru: 'russian|rus', ja: 'japanese|jpn|jap'
+};
+
+function otherLanguageHints(title, code) {
+  var words = LANG_WORDS[code];
+  if (!words) return { audio: false, subs: false };
+  var t = title.replace(/[._\-[\]()]/g, ' ');
+  var subs = new RegExp('\\b(?:' + words + ')\\s*(?:sub|subs|subbed|subtitles?)\\b', 'i').test(t);
+  var any = new RegExp('\\b(?:' + words + ')\\b', 'i').test(t);
+  return { audio: any && !subs, subs: subs };
+}
+
+var CODE_FLAG = {};
+Object.keys(LANGS).forEach(function (name) { if (!CODE_FLAG[LANGS[name][0]]) CODE_FLAG[LANGS[name][0]] = LANGS[name][1]; });
+
+function enrich(item, preferLang) {
   var rel = parseRelease(item.title, item.categories);
   var hints = titleLanguageHints(item.title);
   var audio = normalizeLanguages(item.languages);
@@ -737,13 +1008,31 @@ function enrich(item) {
   if (hints.skAudio) add(audio, 'sk', '🇸🇰');
   var czAudio = has(audio, 'cs') || has(audio, 'sk');
   var czSubs = has(subs, 'cs') || has(subs, 'sk');
-  return { item: item, rel: rel, audio: audio, subs: subs, czScore: czAudio ? 3 : czSubs ? 2 : 0, czAudio: czAudio, czSubs: czSubs };
+  var e = { item: item, rel: rel, audio: audio, subs: subs, czScore: czAudio ? 3 : czSubs ? 2 : 0, czAudio: czAudio, czSubs: czSubs, langScore: 0 };
+  if (preferLang && preferLang !== 'cs') {
+    var other = otherLanguageHints(item.title, preferLang);
+    if (other.audio) add(audio, preferLang, CODE_FLAG[preferLang] || '');
+    if (other.subs) add(subs, preferLang, CODE_FLAG[preferLang] || '');
+    e.prefAudio = has(audio, preferLang);
+    e.prefLang = preferLang;
+    e.langScore = e.prefAudio ? 3 : has(subs, preferLang) ? 2 : 0;
+  }
+  return e;
 }
 
-function compare(a, b, preferCz) {
-  return (preferCz ? b.czScore - a.czScore : 0)
+// Czech/Slovak keeps its own score (Titulky.com marks raise it after the search).
+function langScore(e, preferLang) {
+  return preferLang === 'cs' ? e.czScore : preferLang ? e.langScore : 0;
+}
+
+// The standard order: preferred language, resolution, source, a single
+// episode before a pack of the same kind, size, grabs.
+function compare(a, b, preferLang) {
+  if (preferLang === true) preferLang = 'cs';
+  return (langScore(b, preferLang) - langScore(a, preferLang))
     || b.rel.resRank - a.rel.resRank
     || b.rel.sourceRank - a.rel.sourceRank
+    || (a.pack ? 1 : 0) - (b.pack ? 1 : 0)
     || b.item.size - a.item.size
     || b.item.grabs - a.item.grabs;
 }
@@ -767,6 +1056,9 @@ function describe(e, now) {
   var langLine = [sound ? '🔊 ' + sound : null, e.subs.length ? '💬 ' + flags(e.subs) : null].filter(Boolean).join('   ');
   if (langLine) lines.push(langLine);
   if (e.czAudio || e.czSubs) lines.push(e.czAudio ? '🇨🇿 CZ/SK audio' : '🇨🇿 CZ/SK subtitles');
+  else if (e.langScore) lines.push((CODE_FLAG[e.prefLang] || '') + ' ' + PREF_LANG_NAMES[e.prefLang] + (e.prefAudio ? ' audio' : ' subtitles'));
+  if (e.pack) lines.push('📦 Season pack — Nuvio plays only the episode from it');
+  if (e.item.via) lines.push('🔗 ' + e.item.via + ' via ' + e.indexer.name);
   // Text, not flags: AIOStreams reads flags in the description as audio languages.
   if (e.tsubs) lines.push('Titulky.com: ' + titulkyLanguages(e.tsubs) + ' subs · ' + (e.tGroup ? 'match release group + source' : 'match source'));
   var age = formatAge(item.pubDate, now);
@@ -778,39 +1070,171 @@ function selectEntries(items, req, settings) {
   var maxGb = req.type === 'movie' ? settings.maxMovieGb : settings.maxEpisodeGb;
   var allowed = {};
   settings.res.concat(['unknown']).forEach(function (r) { allowed[r] = true; });
-  var enriched = dedupe(items)
-    .filter(function (it) { return it.password === 0; })
-    .filter(function (it) { return matchesRequest(it, req); })
-    .filter(function (it) { return !maxGb || it.size <= maxGb * GB; })
-    .map(enrich)
-    .filter(function (e) { return !(settings.hideCam && e.rel.source === 'cam'); })
-    .filter(function (e) { return allowed[e.rel.resolution]; });
-  enriched.sort(function (a, b) { return compare(a, b, settings.preferCz); });
-  return enriched.slice(0, settings.max);
+  var enriched = [];
+  dedupe(items).forEach(function (it) {
+    if (it.password !== 0) return;
+    if (it.byTitle && !titleMatches(it.title, req.info, req)) return;
+    var pack = false;
+    if (!matchesRequest(it, req)) {
+      if (!(settings.seasonPacks && packMatches(it, req))) return;
+      pack = true;
+    }
+    // The size limit is for one episode; Nuvio downloads only the episode from a pack.
+    if (!pack && maxGb && it.size > maxGb * GB) return;
+    var e = enrich(it, settings.preferLang);
+    e.pack = pack;
+    if (settings.hideCam && e.rel.source === 'cam') return;
+    if (!allowed[e.rel.resolution]) return;
+    enriched.push(e);
+  });
+  var ranked = rankEntries(enriched, req, settings);
+  return ranked.slice(0, settings.max);
 }
 
-function toStream(e, now) {
+// ---------------------------------------------------------------- order presets
+
+// Standard is the order Usenet Direct always had. The others follow Nuvio on
+// Android TV's presets (quality tiers inspired by Tam-Taro, release groups as
+// in TRaSH Guides' tiers): tier, rule score, preferred size, and at most a few
+// releases of one resolution and source at the top, so the list has choice.
+var SORT_PRESETS = {
+  standard: { label: 'Standard — resolution, source, size' },
+  balanced: { label: 'Balanced — good groups, sensible sizes', tiers: 'quality', movieGb: 30, episodeGb: 5, top: 3 },
+  best: { label: 'Best quality — remux and top encodes first', tiers: 'quality', top: 4 },
+  smaller: { label: 'Smaller files — 1080p WEB first, HEVC', tiers: 'smaller', movieGb: 12, episodeGb: 2, top: 2, efficient: true },
+  sdr: { label: '1080p SDR — for TVs without HDR', tiers: 'sdr', movieGb: 12, episodeGb: 2, top: 2, sdr: true }
+};
+var SORT_OPTIONS = Object.keys(SORT_PRESETS).map(function (k) { return { label: SORT_PRESETS[k].label, value: k }; });
+
+var HD_SOURCES = ['remux', 'bluray', 'webdl', 'webrip', 'hdtv'];
+var QUALITY_TIERS = [
+  [['2160p'], ['remux']], [['2160p'], ['bluray']], [['1080p'], ['remux']], [['2160p'], ['webdl']], [['2160p'], ['webrip']],
+  [['1080p'], ['bluray']], [['1080p'], ['webdl']], [['1080p'], ['webrip']], [['720p'], HD_SOURCES], [['2160p', '1080p'], HD_SOURCES]
+];
+var TIERS = {
+  quality: QUALITY_TIERS,
+  smaller: [
+    [['1080p'], ['webdl']], [['1080p'], ['webrip']], [['1080p'], ['bluray']], [['2160p'], ['webdl']], [['2160p'], ['webrip']],
+    [['720p'], HD_SOURCES], [['1080p'], ['remux']], [['2160p'], ['bluray']], [['2160p'], ['remux']]
+  ],
+  sdr: [[['1080p'], ['webdl']], [['1080p'], ['bluray']], [['1080p'], ['webrip']], [['720p'], ['webdl', 'bluray', 'webrip', 'hdtv']]].concat(QUALITY_TIERS)
+};
+
+function groupList(text) {
+  var out = {};
+  text.split(',').forEach(function (g) { out[g.trim().toLowerCase()] = true; });
+  return out;
+}
+var GROUP_RULES = [
+  [['remux'], groupList('3L,ATELiER,BiZKiT,BLURANiUM,BMF,CiNEPHiLES,FraMeSToR,PiRAMiDHEAD,PmP,WiLDCAT,ZQ'), 300],
+  [['remux'], groupList('NCmt,playBD,SiCFoI,SURFINBIRD,TEPES'), 200],
+  [['remux'], groupList('12GaugeShotgun,decibeL,EPSiLON,HiFi,iFT,KRaLiMaRKo,NTb,PTP,SumVision,TOA,TRiToN'), 100],
+  [['webdl', 'webrip'], groupList('ABBIE,AJP69,APEX,PAXA,PEXA,XEPA,BLUTONiUM,BYNDR,CMRG,CRFW,CRUD,FLUX,GNOME,HONE,KiNGS,Kitsune,MADSKY,NOSiViD,NTb,NTG,RAWR,SiC,TEPES,TheFarm,ZoroSenpai'), 300],
+  [['webdl', 'webrip'], groupList('dB,Flights,MiU,monkee,MZABI,PHOENiX,playWEB,SbR,SMURF,TOMMY,XEBEC,4KBEC,CEBEX'), 200],
+  [['webdl', 'webrip'], groupList('BLOOM,Dooky,GNOMiSSiON,NINJACENTRAL,NPMS,ROCCaT,SiGMA,SLiGNOME,SwAgLaNdEr'), 100],
+  [['bluray'], groupList('ATELiER,BBQ,BMF,c0kE,Chotab,CRiSC,CtrlHD,D-Z0N3,Dariush,decibeL,DON,EbP,EDPH,Geek,LolHD,NCmt,PTer,TayTO,TDD,TnP,VietHD,ZQ,ZoroSenpai,MainFrame,W4NK3R'), 250]
+];
+var COMPRESSED_GROUPS = groupList('aXXo,MeGusta,mSD,mHD,nHD,nSD,YIFY,YTS');
+var UPSCALE_RE = /(?:^|[ ._-])(?:upscaled?|ai[ ._-]?enhanced|ai[ ._-]?upscale)(?:$|[ ._-])/i;
+var REPACK_RE = /(?:^|[ ._-])(?:repack[0-9]*|proper[0-9]*)(?:$|[ ._-])/i;
+
+function tierOf(rel, table) {
+  for (var i = 0; i < table.length; i++) {
+    if (table[i][0].indexOf(rel.resolution) >= 0 && table[i][1].indexOf(rel.source) >= 0) return i;
+  }
+  return table.length + (4 - (rel.resRank || 0));
+}
+
+function isCompressed(e) { return Boolean(e.rel.group && COMPRESSED_GROUPS[e.rel.group.toLowerCase()]); }
+function isUpscale(e) { return UPSCALE_RE.test(e.item.title); }
+
+function ruleScore(e, preset) {
+  var rel = e.rel, title = e.item.title, score = 0;
+  var group = rel.group ? rel.group.toLowerCase() : '';
+  if (group) {
+    for (var i = 0; i < GROUP_RULES.length; i++) {
+      if (GROUP_RULES[i][0].indexOf(rel.source) >= 0 && GROUP_RULES[i][1][group]) { score += GROUP_RULES[i][2]; break; }
+    }
+  }
+  if (isCompressed(e)) score -= 1000;
+  if (isUpscale(e)) score -= 500;
+  if (REPACK_RE.test(title)) score += 15;
+  if (rel.hdr.indexOf('DV') >= 0 && rel.hdr.length > 1) score += 10;
+  if (/atmos|truehd|dts-hd/i.test(rel.audio || '')) score += 10;
+  if (preset.efficient && (rel.codec === 'HEVC' || rel.codec === 'AV1')) score += 30;
+  if (preset.sdr) {
+    if ((rel.resolution === '1080p' || rel.resolution === '720p') && !rel.hdr.length) score += 3000;
+    if (rel.codec === 'AVC') score += 30;
+    if (/^(?:AAC|DD\+)/.test(rel.audio || '')) score += 20;
+  }
+  return score;
+}
+
+function rankEntries(entries, req, settings) {
+  var preset = SORT_PRESETS[settings.sort] || SORT_PRESETS.standard;
+  var lang = settings.preferLang;
+  if (!preset.tiers) return entries.slice().sort(function (a, b) { return compare(a, b, lang); });
+  // Heavily compressed groups and labelled upscales go only while at least 5 others are left.
+  var clean = entries.filter(function (e) { return !isCompressed(e) && !isUpscale(e); });
+  var list = clean.length >= 5 ? clean : entries.slice();
+  var table = TIERS[preset.tiers];
+  var target = (req.type === 'movie' ? preset.movieGb : preset.episodeGb) || 0;
+  list.forEach(function (e) {
+    e.tier = tierOf(e.rel, table);
+    e.score = ruleScore(e, preset);
+    // A pack's size isn't one episode's: it sorts after the sized releases of its tier.
+    e.sizeGap = e.pack ? Infinity : target ? Math.abs(e.item.size / GB - target) : -e.item.size;
+  });
+  var bySize = function (a, b) {
+    if (a.sizeGap === b.sizeGap) return 0;
+    if (a.sizeGap === Infinity) return 1;
+    if (b.sizeGap === Infinity) return -1;
+    return a.sizeGap - b.sizeGap;
+  };
+  list.sort(function (a, b) {
+    return (langScore(b, lang) - langScore(a, lang))
+      || (preset.sdr ? b.score - a.score || a.tier - b.tier : a.tier - b.tier || b.score - a.score)
+      || bySize(a, b)
+      || b.item.grabs - a.item.grabs;
+  });
+  // Choice at the top: the first few of each resolution and source lead, the rest follow in order.
+  var counts = {}, lead = [], rest = [];
+  list.forEach(function (e) {
+    var bucket = e.rel.resolution + '|' + e.rel.source;
+    counts[bucket] = (counts[bucket] || 0) + 1;
+    (counts[bucket] <= preset.top ? lead : rest).push(e);
+  });
+  return lead.concat(rest);
+}
+
+function toStream(e, now, req) {
   var res = RES_LABEL[e.rel.resolution];
   var mark = e.tsubs ? e.tsubs.replace(/\s+/g, '') : '';
-  var second = [res, e.czAudio ? '🇨🇿' : null].filter(Boolean).join(' ');
+  var second = [res, e.czAudio ? '🇨🇿' : null, e.pack ? '📦 pack' : null].filter(Boolean).join(' ');
   if (mark) second = (second ? second + ' · ' : '') + mark;
-  var name = ['UD · ' + e.indexer.name, second].filter(Boolean).join('\n');
-  return {
+  // NZBHydra2/Prowlarr: the indexer behind it, with the aggregator's name.
+  var source = e.item.via ? e.item.via + ' (' + e.indexer.name + ')' : e.indexer.name;
+  var name = ['UD · ' + source, second].filter(Boolean).join('\n');
+  var stream = {
     name: name,
-    description: '🔎 ' + e.indexer.name + '\n' + describe(e, now),
+    description: '🔎 ' + source + '\n' + describe(e, now),
     quality: res || undefined,
     size: formatSize(e.item.size),
     nzbUrl: buildUrl(e.indexer, { t: 'get', id: e.item.guid, apikey: e.indexer.key }),
     behaviorHints: {
       notWebReady: true,
-      bingeGroup: 'usenet-direct|' + e.rel.resolution + '|' + e.rel.source + '|' + (e.rel.group || ''),
-      videoSize: e.item.size || undefined,
+      bingeGroup: 'usenet-direct|' + e.rel.resolution + '|' + e.rel.source + '|' + (e.rel.group || '') + (e.pack ? '|pack' : ''),
+      // A pack's size is the whole season's: no videoSize, so nothing takes it for the episode.
+      videoSize: e.pack ? undefined : e.item.size || undefined,
       filename: e.item.title,
       // AIOStreams reads this field (its Preferred expressions and formatter
       // can't see name/description), so the Titulky.com mark goes here too.
-      indexer: e.indexer.name + (mark ? ' · ' + mark : '')
+      indexer: (e.item.via || e.indexer.name) + (mark ? ' · ' + mark : '')
     }
   };
+  // Nuvio Usenet plays the file of the pack that matches (case-insensitive regex).
+  if (e.pack && req) stream.fileMustInclude = [episodePattern(req)];
+  return stream;
 }
 
 // ---------------------------------------------------------------- Titulky.com
@@ -928,19 +1352,27 @@ async function getStreams(tmdbId, mediaType, season, episode, context) {
     console.warn('Usenet Direct: no indexer key set — open the provider settings.');
     return [];
   }
+  var isSeries = mediaType === 'tv' || mediaType === 'series';
   var imdb = (context && context.imdbId) || (/^tt\d+$/i.test(String(tmdbId)) ? String(tmdbId) : null);
+  var anime = !imdb && (animeId(context && context.videoId) || animeId(tmdbId));
+  if (anime) {
+    console.warn('Usenet Direct: ' + ((context && context.videoId) || tmdbId) + ' is an anime id Nuvio did not convert to IMDb. '
+      + 'Keep Convert IDs for Other Add-ons on (Settings › Integrations › Anime Integrations); older Nuvio versions '
+      + 'also need the source\'s integration on (Kitsu for kitsu: ids).');
+    return [];
+  }
   if (!imdb) {
     console.warn('Usenet Direct: no IMDb id for ' + tmdbId + ' — indexers search by IMDb.');
     return [];
   }
-  var isSeries = mediaType === 'tv' || mediaType === 'series';
   if (isSeries && (season == null || episode == null)) return [];
   var req = {
     type: isSeries ? 'series' : 'movie',
     imdb: imdb,
     imdbNum: parseInt(imdb.replace(/^tt/i, ''), 10),
     season: isSeries ? Number(season) : null,
-    episode: isSeries ? Number(episode) : null
+    episode: isSeries ? Number(episode) : null,
+    info: null
   };
 
   var showPromise = null;
@@ -948,6 +1380,22 @@ async function getStreams(tmdbId, mediaType, season, episode, context) {
     if (!showPromise) showPromise = tvmazeLookup(imdb);
     return showPromise;
   };
+  // Title and year for the title search: Cinemeta, else the TVmaze name.
+  var titlePromise = null;
+  var getTitle = function () {
+    if (!titlePromise) {
+      titlePromise = titleInfo(imdb, req.type).then(async function (info) {
+        if (!info && isSeries) {
+          var show = await getShow();
+          if (show && show.name) info = { name: show.name, year: null };
+        }
+        req.info = info;
+        return info;
+      });
+    }
+    return titlePromise;
+  };
+  var ctx = { settings: settings, getShow: getShow, getTitle: getTitle };
 
   // Apple TV: show each indexer's results as soon as it answers; the sorted
   // list returned at the end replaces them.
@@ -956,13 +1404,15 @@ async function getStreams(tmdbId, mediaType, season, episode, context) {
   var searchOne = async function (indexer) {
     try {
       var r = req.type === 'movie'
-        ? await searchMovie(indexer, imdb)
-        : await searchEpisode(indexer, imdb, req.season, req.episode, getShow);
+        ? await searchMovie(indexer, req, ctx)
+        : await searchEpisode(indexer, req, ctx);
+      // Title results (also from the cache) are checked against the title and year.
+      if (r.items.some(function (it) { return it.byTitle; })) await getTitle();
       if (emit && settings.indexers.length > 1) {
         var found = selectEntries(r.items, req, settings);
         if (found.length) {
           var at = Date.now();
-          emit(found.map(function (e) { e.indexer = indexer; return toStream(e, at); }));
+          emit(found.map(function (e) { e.indexer = indexer; return toStream(e, at, req); }));
         }
       }
       return { indexer: indexer, items: r.items, via: r.via };
@@ -980,6 +1430,11 @@ async function getStreams(tmdbId, mediaType, season, episode, context) {
   var groups = [];
   var skipped = [];
   var all = [];
+  // Another indexer lists the same upload under its own URL: shown once, from
+  // the first indexer (by priority, then settings order), so the list has no
+  // twins and Nuvio's automatic fallback doesn't try one upload twice.
+  var shown = {};
+  var twins = 0;
   for (var li = 0; li < levels.length; li++) {
     var tier = settings.indexers.filter(function (ix) { return ix.priority === levels[li]; });
     if (li > 0 && all.length >= settings.fallbackMin) {
@@ -991,6 +1446,9 @@ async function getStreams(tmdbId, mediaType, season, episode, context) {
       g.priority = levels[li];
       groups.push(g);
       selectEntries(g.items, req, settings).forEach(function (e) {
+        var key = releaseKey(e.item);
+        if (shown[key]) { twins++; return; }
+        shown[key] = true;
         e.indexer = g.indexer;
         all.push(e);
       });
@@ -998,12 +1456,12 @@ async function getStreams(tmdbId, mediaType, season, episode, context) {
   }
 
   var now = Date.now();
-  all.sort(function (a, b) { return compare(a, b, settings.preferCz); });
+  all = rankEntries(all, req, settings);
 
   var titulkyNote = '';
   if (settings.titulkySubs && all.length) {
     titulkyNote = ' · ' + await addTitulkyMarks(all, req);
-    all.sort(function (a, b) { return compare(a, b, settings.preferCz); });
+    all = rankEntries(all, req, settings);
   }
 
   var one = function (g) {
@@ -1017,10 +1475,12 @@ async function getStreams(tmdbId, mediaType, season, episode, context) {
         : '— (' + skipped.filter(function (ix) { return ix.priority === p; }).map(function (ix) { return ix.name; }).join(', ') + ')');
     }).join(' → ')
     : groups.map(one).join(', ');
+  var packs = all.filter(function (e) { return e.pack; }).length;
   console.log('Usenet Direct ' + (req.type === 'movie' ? imdb : imdb + ' S' + req.season + 'E' + req.episode)
-    + ' → ' + all.length + ' · ' + per + titulkyNote + ' · ' + (Date.now() - started) + ' ms');
+    + ' → ' + all.length + (packs ? ' (' + packs + ' packs)' : '') + (twins ? ' (' + twins + ' twins hidden)' : '') + (settings.sort !== 'standard' ? ' [' + settings.sort + ']' : '')
+    + ' · ' + per + titulkyNote + ' · ' + (Date.now() - started) + ' ms');
 
-  return all.map(function (e) { return toStream(e, now); });
+  return all.map(function (e) { return toStream(e, now, req); });
 }
 
 // Apple TV extension: Settings → provider → Verify.
@@ -1032,7 +1492,8 @@ async function onVerify(rawSettings) {
       var caps = parseCaps(await request(indexer, { t: 'caps', apikey: indexer.key }, 10000));
       cacheSet('caps:' + indexer.url, caps, CAPS_TTL);
       var ids = caps.tvParams.filter(function (p) { return /imdbid|tvdbid|tvmazeid/.test(p); });
-      return { ok: true, text: indexer.name + ' ✓' + (ids.length ? ' (series by ' + ids.join(', ') + ')' : '') };
+      var aggregator = /hydra|prowlarr/i.test(caps.server || '') ? caps.server.replace(/\s+/g, ' ').trim() + ', ' : '';
+      return { ok: true, text: indexer.name + ' ✓' + (ids.length || aggregator ? ' (' + aggregator + (ids.length ? 'series by ' + ids.join(', ') : 'no series ids') + ')' : '') };
     } catch (e) {
       var message = e instanceof NewznabError ? e.description + ' (' + e.code + ')' : String((e && e.message) || e);
       return { ok: false, text: indexer.name + ' ✕ ' + message };
