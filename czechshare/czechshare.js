@@ -1,5 +1,5 @@
-// CzechShare 1.1.11 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.25.0 (c54c3bf, parser 204cac62cda3).
+// CzechShare 1.1.12 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.26.0 (7001bf2, parser 81f5929c8861).
 "use strict";
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res) => function __init() {
@@ -243,6 +243,8 @@ var require_matcher = __commonJS({
           s = rest;
         } else if ((m = s.match(LEAD_PAREN)) && uploaderParen(m[1]) && s.slice(m[0].length).trim()) {
           s = s.slice(m[0].length);
+        } else if ((m = s.match(/^\s*-[A-Za-z]-\s+/)) && s.slice(m[0].length).trim()) {
+          s = s.slice(m[0].length);
         } else break;
       }
       return s;
@@ -296,10 +298,12 @@ var require_matcher = __commonJS({
       const hit = afterName(fileName, name);
       if (!hit) return false;
       if (hit.start === 0) return true;
+      const VS = (t) => /^(vs|versus)$/i.test(t);
+      if (rawTokens(stripLeadingGroups(fileName)).slice(0, hit.startAll).some(VS) && !rawTokens(name).some(VS)) return false;
       const prefix = ft.filter((t) => !STOPWORDS.has(t)).slice(0, hit.start);
       const words = prefix.filter((t) => !PREFIX_OK.test(t) && !ROMAN_ANY.test(t) && !PREFIX_NOISE.has(t));
       if (!words.length) return true;
-      if (words.length === 1 && !PREFIX_BAD.has(words[0]) && !PREPOSITIONS.has(nt[0])) return true;
+      if (words.length === 1 && !PREFIX_BAD.has(words[0]) && !PREPOSITIONS.has(nt[0]) && !(/[a-z]/.test(words[0]) && prefix.slice(prefix.indexOf(words[0]) + 1).some((t) => /^(s\d{1,2}e\d{1,4}|\d{1,2}x\d{1,4})$/.test(t)))) return true;
       const years = year ? fileYears(fileName, { noRanges: true }) : [];
       if (year && nt.length >= 2 && years.includes(year)) {
         const par = /[(\[]([^()[\]]+)[)\]]/g;
@@ -509,7 +513,7 @@ var require_matcher = __commonJS({
           }
           pos = k;
         }
-        if (ok) return { start: i, rest: ft.slice(pos + 1), endAll: pos2all[pos] };
+        if (ok) return { start: i, rest: ft.slice(pos + 1), endAll: pos2all[pos], startAll: pos2all[i] };
       }
       return null;
     }
@@ -531,6 +535,14 @@ var require_matcher = __commonJS({
       if (m) return +m[1];
       if (/^[2-9]$/.test(a) && b && /^\d{1,4}$/.test(b)) return +a;
       return null;
+    }
+    function dashSeason(fileName, hit) {
+      const a = hit && hit.rest[0], b = hit && hit.rest[1];
+      if (!/^[1-9]\d?$/.test(a || "") || !/^\d{2,3}$/.test(b || "")) return null;
+      const x = stripLeadingGroups(fileName), all = tokens(x), seps = tokenSeps(x);
+      const ia = all.indexOf(a, hit.endAll + 1);
+      if (ia < 0 || all[ia + 1] !== b) return null;
+      return /[-–—]/.test(seps[ia + 1] || "") ? +a : null;
     }
     function shortNameIsNoise(fileName, shortName, fullName, allow) {
       const hit = afterName(fileName, shortName);
@@ -795,6 +807,7 @@ var require_matcher = __commonJS({
       tokenSeps,
       unescapePct,
       oneWordOff,
+      dashSeason,
       stripLeadingGroups,
       subtitleNoise,
       isNonVideo,
@@ -2672,7 +2685,7 @@ ${cfg.fs_password}`);
           continue;
         }
         const hit = M.afterName(f.name, n.text);
-        const seq = hit ? M.sequelSeason(hit.rest) : null;
+        const seq = hit ? M.sequelSeason(hit.rest) || M.dashSeason(f.name, hit) : null;
         const rest = hit ? seq ? hit.rest.slice(1) : hit.rest : void 0;
         const pe = M.parseEpisode(f.name, M.nameTokens(n.text), rest);
         if (pe.episode === null && pe.season === null && hit && hit.start > 0 && (plan.season === 1 || plan.isAnime)) {
@@ -3045,6 +3058,23 @@ ${cfg.fs_password}`);
               }
             }
           }
+        }
+      }
+      const baseName = (it) => M.normalize(String(it.f.name || "").replace(/\.(mkv|mp4|avi|m4v|wmv|mov|ts|m2ts|webm|mpe?g|flv|3gp|divx|ogm|vob)$/i, ""));
+      const sameSize = (a, b) => !(a.f.size > 0 && b.f.size > 0) || Math.abs(a.f.size - b.f.size) <= 0.05 * Math.max(a.f.size, b.f.size);
+      const hsfs = (it) => !!(it.f.hs || it.f.fs || /^(hs|fs):/.test(String(it.f.ident)));
+      const byName = /* @__PURE__ */ new Map();
+      for (const it of items) {
+        const k = baseName(it);
+        if (!byName.has(k)) byName.set(k, []);
+        byName.get(k).push(it);
+      }
+      for (const it of items) {
+        if (lenOf(it) || hsfs(it) || bad.has(it.f.ident)) continue;
+        const copies = (byName.get(baseName(it)) || []).filter((c) => c !== it && lenOf(c) && sameSize(it, c));
+        const badCopy = copies.find((c) => hsfs(c) && bad.has(c.f.ident));
+        if (badCopy && !copies.some((c) => !bad.has(c.f.ident))) {
+          bad.set(it.f.ident, `${bad.get(badCopy.f.ident)} [podle stejnojmenné kopie]`);
         }
       }
       return bad;
@@ -3996,8 +4026,8 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
 // czechshare/src/plugin.js
 init_timers();
 var E = require_engine();
-var VERSION = "1.1.11";
-var ENGINE_VERSION = true ? "8.25.0" : "dev";
+var VERSION = "1.1.12";
+var ENGINE_VERSION = true ? "8.26.0" : "dev";
 var ASSETS = "https://raw.githubusercontent.com/david325345/webshare-stremio-docker/main/public";
 var ARCHIVE_URL = "https://webshare-stremio.freeddns.org/api/archive";
 function onSettings() {
