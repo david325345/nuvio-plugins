@@ -55,10 +55,11 @@ const HS_ITEMS = [
     { id: 502, title: 'Matrix 1999 CZ dabing', fileHash: 'bb22', size: 2_100_000_000, duration: 8150, thumbs: [] },
     { id: 503, title: 'Kung Fu Panda 2008', fileHash: 'cc33', size: 900_000_000, duration: 5400, thumbs: [] }
 ];
+let hsExtra = [];   // další kopie pro test „dost výsledků bez Webshare“
 function hellspy(u) {
     if (u.pathname === '/gw/search') {
         const q = (u.searchParams.get('query') || '').toLowerCase();
-        return { items: HS_ITEMS.filter(i => q.split(/\s+/).every(w => i.title.toLowerCase().includes(w))) };
+        return { items: HS_ITEMS.concat(hsExtra).filter(i => q.split(/\s+/).every(w => i.title.toLowerCase().includes(w))) };
     }
     const m = u.pathname.match(/^\/gw\/video\/(\d+)\/(\w+)$/);
     if (m) {
@@ -220,17 +221,39 @@ test('Webshare visí: po timeoutu se první vlna neopakuje, hned Hellspy (report
     const before = requests.length;
     const t = Date.now();
     wsHang = true;
+    // aspoň 3 soubory z Hellspy → bez opakování (report 2026-12-22)
+    hsExtra = [{ id: 504, title: 'Matrix 1999 1080p EN', fileHash: 'dd44', size: 3_000_000_000, duration: 8160, thumbs: [] },
+        { id: 505, title: 'Matrix (1999) CZ titulky', fileHash: 'ee55', size: 1_400_000_000, duration: 8155, thumbs: [] }];
     let streams;
-    try { streams = await rt.call({ ...ACCOUNT, archive: true }, 'getStreams', MATRIX); } finally { wsHang = false; }
+    try { streams = await rt.call({ ...ACCOUNT, archive: true }, 'getStreams', MATRIX); } finally { wsHang = false; hsExtra = []; }
     const ms = Date.now() - t;
     assert.ok(streams.length > 0 && streams.every(s => s.resolve && s.resolve.h), 'jen Hellspy');
     assert.ok(ms < 6500, `bez opakování (~4 s, s opakováním ~7,5 s): ${ms} ms`);
     const wsSearches = requests.slice(before).filter(r => /webshare\.cz\/api\/search\//.test(r)).length;
-    assert.ok(wsSearches > 0 && wsSearches <= 4, `jen první vlna Webshare (${wsSearches} dotazů)`);
+    assert.equal(wsSearches, 2, `jen první vlna Webshare (2 dotazy na vlnu): ${wsSearches}`);
     await new Promise(r => setTimeout(r, 300));
     const rec = archived.map(a => a.record).find(r => r.kind === 'stream');
     assert.equal(rec.deg.wsRetry, 'vynecháno');
     assert.ok(rec.deg.ws && rec.deg.ws.timeout);
+});
+
+test('Webshare visí a Hellspy dá méně než 3 soubory: Webshare se jednou zopakuje (report 2026-12-22)', async () => {
+    const rt = createRuntime({ code, scraperId: 'czechshare', keepAlive: true, globals: { TMDB_API_KEY: 'tmdbkey123' } });
+    archived.length = 0;
+    const before = requests.length;
+    const t = Date.now();
+    wsHang = true;
+    let streams;
+    try { streams = await rt.call({ ...ACCOUNT, archive: true }, 'getStreams', MATRIX); } finally { wsHang = false; }
+    const ms = Date.now() - t;
+    assert.ok(streams.length > 0 && streams.every(s => s.resolve && s.resolve.h), 'jen Hellspy');
+    assert.ok(ms > 6000, `s opakováním (~7,5 s): ${ms} ms`);
+    const wsSearches = requests.slice(before).filter(r => /webshare\.cz\/api\/search\//.test(r)).length;
+    assert.equal(wsSearches, 4, `první vlna i opakování (2 dotazy na vlnu): ${wsSearches}`);
+    await new Promise(r => setTimeout(r, 300));
+    const rec = archived.map(a => a.record).find(r => r.kind === 'stream');
+    assert.equal(rec.deg.wsRetry, 'selhalo');
+    assert.equal(rec.deg.wsPoor, 2);
 });
 
 test('katalog Webshare Hledat a detail souboru', async () => {
@@ -310,7 +333,7 @@ test('archiv hledání s Fastshare: zdroj fs, délka a rozlišení, bez údajů 
     assert.equal(archived.length, 1);
     const rec = archived[0].record;
     assert.equal(rec.src, 'f');
-    assert.match(rec.v, /^8\.\d+\.\d+\+nuvio-1\.1\.12$/);
+    assert.match(rec.v, /^8\.\d+\.\d+\+nuvio-1\.1\.13$/);
     assert.ok(rec.files.some(f => f.src === 'fs' && f.len === 8178 && f.res === '1920x800' && f.sent === 1), JSON.stringify(rec.files));
     const text = JSON.stringify(archived[0]);
     assert.ok(!text.includes(FS_PASSWORD) && !text.includes(FS_HASH) && !text.includes('david'), 'nic o uživateli');
