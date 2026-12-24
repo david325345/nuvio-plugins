@@ -1,5 +1,5 @@
-// CzechShare 1.1.13 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.27.0 (14553a6, parser 829839e339b1).
+// CzechShare 1.1.14 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.28.0 (22821d3, parser 5f85adafe972).
 "use strict";
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res) => function __init() {
@@ -3146,14 +3146,18 @@ ${cfg.fs_password}`);
     var RESCUED = "bez roku, délka sedí na náš seriál";
     var CONCERT = /\b(tour|live|concert|koncert)\b/;
     function rescueSubtitleMovie(plan, items, rejected) {
-      if (plan.type !== "movie" || !plan.year || !plan.runtime || plan.coll || plan.hasColl) return [];
+      if (plan.type !== "movie" || !plan.year || !plan.runtime) return [];
+      const inColl = !!(plan.coll || plan.hasColl);
+      const collW = inColl && plan.coll && Array.isArray(plan.coll.w) ? new Set(plan.coll.w) : null;
+      if (inColl && !collW) return [];
+      const collWord = (name) => M.tokens(name).some((t) => collW.has(t) && !(plan.allow && plan.allow.has(t)));
       const lenOf = itemLen;
       const ref = plan.runtime * 60, texts = plan.names.map((n) => n.text);
       const others = items.map(lenOf).filter(Boolean);
       const close = (len) => others.filter((l) => near(len, l, 2e-3)).length;
       return rejected.filter((it) => {
         const len = lenOf(it);
-        return it.why === "jiný podtitul" && len && M.fileYears(it.f.name).includes(plan.year) && !CONCERT.test(M.normalize(it.f.name)) && plan.names.some((n) => !n.short && M.titleMatches(it.f.name, n.text, texts, plan.year)) && near(len, ref, close(len) >= 2 ? 0.03 : 0.015) && (others.length < 2 || close(len) >= 1);
+        return it.why === "jiný podtitul" && len && M.fileYears(it.f.name).includes(plan.year) && !CONCERT.test(M.normalize(it.f.name)) && plan.names.some((n) => !n.short && M.titleMatches(it.f.name, n.text, texts, plan.year)) && (inColl ? close(len) >= 3 && near(len, ref, 0.05) && !collWord(it.f.name) : near(len, ref, close(len) >= 2 ? 0.03 : 0.015) && (others.length < 2 || close(len) >= 1));
       }).map((it) => ({ ...it, exact: true, why: SUBTITLE_RESCUED }));
     }
     var SUBTITLE_RESCUED = "jiný podtitul, rok a délka sedí";
@@ -4076,8 +4080,8 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
 // czechshare/src/plugin.js
 init_timers();
 var E = require_engine();
-var VERSION = "1.1.13";
-var ENGINE_VERSION = true ? "8.27.0" : "dev";
+var VERSION = "1.1.14";
+var ENGINE_VERSION = true ? "8.28.0" : "dev";
 var ASSETS = "https://raw.githubusercontent.com/david325345/webshare-stremio-docker/main/public";
 var ARCHIVE_URL = "https://webshare-stremio.freeddns.org/api/archive";
 function onSettings() {
