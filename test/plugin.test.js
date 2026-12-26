@@ -477,6 +477,82 @@ async function test(name, fn) {
     slugFull = false;
   });
 
+  await test('statistics: counted per indexer, shown in the settings, cached searches left out', async () => {
+    const storage = {};
+    const cfg = { key_nzbgeek: 'GOODKEY', key_althub: 'BADKEY', custom_name: 'DrunkenSlug', custom_url: `${base}/slug/api`, custom_key: 'SLUGKEY' };
+    const rt = runtime(storage, hooks);
+    const rows = async (settings = cfg) => (await rt.call(settings, 'onSettings', [])).filter((f) => f.type === 'info' && / — statistics$/.test(f.label));
+    const row = async (name) => (await rows()).find((f) => f.label === name + ' — statistics').description;
+    assert.deepEqual((await rows()).map((f) => f.description), ['No searches yet', 'No searches yet', 'No searches yet']);
+    assert.deepEqual((await rows()).map((f) => [f.stats.state, f.stats.days.length]), [['idle', 0], ['idle', 0], ['idle', 0]]);
+    assert.equal((await rows({})).length, 0, 'nothing without an indexer');
+
+    const movie = ['157336', 'movie', null, null, { imdbId: 'tt0816692' }];
+    await rt.call(cfg, 'getStreams', movie);
+    const line = (n, found) => new RegExp(`Today: ${n} requests? · ${found} · \\d+ ms on average\\nLast 30 days: ${n} requests? · ${found}`);
+    assert.match(await row('NZBGeek'), line(1, '1 with results · 3 releases'));
+    assert.match(await row('altHUB'), line(1, '0 with results · 1 failed · 0 releases'));
+    assert.match(await row('altHUB'), /Last problem: Incorrect user credentials \(\d+ \w{3} \d\d:\d\d\)/);
+    assert.match(await row('DrunkenSlug'), /Daily limit, as the indexer reports it: 3 of 25 used/);
+    await rt.call({ ...cfg, key_althub: undefined }, 'getStreams', movie);
+    assert.match(await row('NZBGeek'), /Today: 1 request ·/, 'the cached search is not a request');
+    assert.ok(!/GOODKEY|BADKEY|SLUGKEY/.test(storage.stats), 'no keys in the statistics');
+
+    // The same as numbers, for Nuvio's Statistics window.
+    const numbers = async (name) => (await rows()).find((f) => f.label === name + ' — statistics').stats;
+    const geek = await numbers('NZBGeek');
+    assert.deepEqual([geek.name, geek.state, geek.stateText, geek.days.length, geek.limit, geek.problem], ['NZBGeek', 'ok', 'Working', 1, null, null]);
+    assert.match(geek.days[0].day, /^\d{4}-\d\d-\d\d$/);
+    assert.deepEqual([geek.days[0].ok, geek.days[0].empty, geek.days[0].failed, geek.days[0].items], [1, 0, 0, 3]);
+    const alt = await numbers('altHUB');
+    assert.deepEqual([alt.state, alt.stateText, alt.days[0].failed], ['error', 'Failing', 1]);
+    assert.match(alt.problem, /^Incorrect user credentials \(/);
+    assert.deepEqual((await numbers('DrunkenSlug')).limit, { used: 3, max: 25 });
+    assert.ok(!/GOODKEY|BADKEY|SLUGKEY/.test(JSON.stringify(await rows())), 'no keys in the numbers');
+
+    // How it does now: a few failures among many don't count, nor does an earlier day.
+    const kept = storage.stats;
+    const state = async (days) => {
+      storage.stats = JSON.stringify({ nzbgeek: { days } });
+      return (await numbers('NZBGeek')).stateText;
+    };
+    const [today, before] = [0, 1].map((n) => new Date(Date.now() - n * 86400000).toLocaleDateString('sv-SE'));
+    assert.equal(await state({ [today]: [24, 23, 0, 1, 9, 9] }), 'Working');
+    assert.equal(await state({ [today]: [5, 4, 0, 1, 9, 9] }), 'Some failed');
+    assert.equal(await state({ [today]: [2, 0, 0, 2, 0, 9] }), 'Failing');
+    assert.equal(await state({ [before]: [2, 0, 0, 2, 0, 9], [today]: [1, 1, 0, 0, 3, 9] }), 'Working');
+    storage.stats = kept;
+
+    // Older than 30 days: gone with the next request; an indexer with nothing newer too.
+    const all = JSON.parse(storage.stats);
+    all.nzbgeek.days['2020-01-01'] = [9, 9, 0, 0, 9, 9];
+    all.dognzb = { days: { '2020-01-01': [9, 9, 0, 0, 9, 9] } };
+    storage.stats = JSON.stringify(all);
+    await rt.call(cfg, 'getStreams', ['1412', 'tv', 4, 2, { imdbId: 'tt2193021' }]);
+    const after = JSON.parse(storage.stats);
+    assert.deepEqual(Object.keys(after.nzbgeek.days).length, 1);
+    assert.ok(!after.dognzb);
+
+    // Broken storage breaks neither the form nor the search.
+    storage.stats = '{"nzbgeek":';
+    assert.equal(await row('NZBGeek'), 'No searches yet');
+
+    // Off: hidden at once, deleted with the next search, nothing counted.
+    assert.equal((await rows({ ...cfg, stats: false })).length, 0);
+    assert.ok(storage.stats, 'the form alone deletes nothing');
+    await rt.call({ ...cfg, stats: false }, 'getStreams', ['27205', 'movie', null, null, { imdbId: 'tt1375666' }]);
+    assert.equal(storage.stats, undefined);
+  });
+
+  await test('statistics: an address in an error is left out', async () => {
+    const storage = {};
+    const cfg = { custom_name: 'Gone', custom_url: 'http://127.0.0.1:1/api', custom_key: 'SECRETKEY' };
+    const rt = runtime(storage, hooks);
+    await rt.call(cfg, 'getStreams', ['157336', 'movie', null, null, { imdbId: 'tt0816692' }]);
+    assert.ok(!/SECRETKEY|127\.0\.0\.1/.test(storage.stats), storage.stats);
+    assert.match(storage.stats, /"problem"/);
+  });
+
   await test('custom indexers: count picks how many slots the form shows; slot 1 keeps the old keys', async () => {
     const rt = runtime({}, hooks);
     let layout = await rt.call({ custom_count: '3' }, 'onSettings', []);

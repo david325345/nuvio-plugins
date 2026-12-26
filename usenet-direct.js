@@ -19,9 +19,12 @@
  * gets the release names (no keys, nothing about you; up to 30 requests a
  * minute per IP) and answers only from the subtitles it already has, so the
  * list waits at most a second for it.
+ *
+ * Statistics: how each indexer answers is counted in localStorage on the Apple
+ * TV and shown in the settings; it is never sent anywhere.
  */
 
-var VERSION = '1.6.0';
+var VERSION = '1.7.0';
 
 var TEST = (typeof globalThis.__usenetDirectTest === 'object' && globalThis.__usenetDirectTest) || {};
 
@@ -61,6 +64,7 @@ var RATE_PAUSE = 60 * 1000;
 var RATE_PAUSE_MAX = 15 * 60 * 1000;
 var MAX_CACHED_SEARCHES = 40;
 var MOVIE_PAGES = 2;
+var STATS_DAYS = 30;
 var GB = 1024 * 1024 * 1024;
 
 // Without caps: the Newznab basics (movies by imdbid, series by tvdbid).
@@ -94,8 +98,9 @@ function customFields(count) {
 
 function onSettings() {
   var saved = typeof SCRAPER_SETTINGS === 'object' && SCRAPER_SETTINGS ? SCRAPER_SETTINGS : {};
-  return [
-    { type: 'info', label: 'Usenet Direct ' + VERSION, description: 'Enter the API key of at least one indexer. Indexers with the same priority are searched at once; priority 2 and 3 only when the higher ones find too little. Streams play in Nuvio Usenet (servers in Settings → Usenet).' },
+  return [].concat([
+    { type: 'info', label: 'Usenet Direct ' + VERSION, description: 'Enter the API key of at least one indexer. Indexers with the same priority are searched at once; priority 2 and 3 only when the higher ones find too little. Streams play in Nuvio Usenet (servers in Settings → Usenet).' }
+  ], statsFields(readSettings(saved)), [
     { type: 'text', key: 'key_nzbgeek', label: 'NZBGeek API key', isPassword: true, placeholder: 'nzbgeek.info → Profile' },
     prioField('nzbgeek', 'NZBGeek'),
     { type: 'text', key: 'key_althub', label: 'altHUB API key', isPassword: true, placeholder: 'althub.co.za → Profile' },
@@ -111,7 +116,7 @@ function onSettings() {
     { type: 'select', key: 'custom_count', label: 'Custom indexers', defaultValue: '1', refreshOnChange: true,
       description: 'How many custom Newznab indexers to show (NZBHydra2 and Prowlarr too). Older Nuvio: save and open the settings again.',
       options: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'].map(function (v) { return { label: v, value: v }; }) }
-  ].concat(customFields(customCount(saved)), [
+  ], customFields(customCount(saved)), [
     { type: 'select', key: 'fallback_min', label: 'Try the next priority when fewer results than', defaultValue: '1',
       options: [{ label: '1 (nothing found)', value: '1' }, { label: '3', value: '3' }, { label: '5', value: '5' }, { label: '10', value: '10' }] },
     { type: 'select', key: 'max_res', label: 'Highest resolution', defaultValue: '2160p',
@@ -129,7 +134,9 @@ function onSettings() {
     { type: 'select', key: 'prefer_lang', label: 'Preferred language first', defaultValue: saved.prefer_cz === false || saved.prefer_cz === 'false' ? 'none' : 'cs',
       description: 'Releases with this audio go first, then with its subtitles.', options: PREF_LANG_OPTIONS },
     { type: 'toggle', key: 'hide_cam', label: 'Hide CAM/TS', defaultValue: true },
-    { type: 'toggle', key: 'titulky_subs', label: 'CZ/SK subtitles from Titulky.com', defaultValue: false }
+    { type: 'toggle', key: 'titulky_subs', label: 'CZ/SK subtitles from Titulky.com', defaultValue: false },
+    { type: 'toggle', key: 'stats', label: 'Indexer statistics', defaultValue: true, refreshOnChange: true,
+      description: 'Counts how each indexer answers and shows it at the top of these settings. Kept only on this Apple TV, for ' + STATS_DAYS + ' days; turning it off deletes them at the next search.' }
   ]);
 }
 
@@ -193,6 +200,7 @@ function readSettings(raw) {
     titleSearch: bool('title_search', true),
     hideCam: bool('hide_cam', true),
     titulkySubs: bool('titulky_subs', false),
+    stats: bool('stats', true),
     fallbackMin: fallbackMin >= 1 && fallbackMin <= 10 ? fallbackMin : 1
   };
 }
@@ -260,6 +268,144 @@ function keyTag(indexer) {
   var h = 5381;
   for (var i = 0; i < indexer.key.length; i++) h = ((h << 5) + h + indexer.key.charCodeAt(i)) | 0;
   return cacheId(indexer) + ':' + (h >>> 0).toString(36);
+}
+
+// ---------------------------------------------------------------- statistics
+
+// Per indexer, in localStorage: { days: { '2026-12-26': [requests, with
+// results, empty, failed, releases, ms] }, limit: { day, used, max }, problem:
+// { at, text } }. Only searches count: answers from the cache and t=caps don't
+// ask the indexer for anything it limits.
+function dayKey(time) {
+  var d = new Date(time);
+  return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+}
+
+function readStats() {
+  try {
+    var all = JSON.parse(localStorage.getItem('stats') || '{}');
+    return all && typeof all === 'object' && !Array.isArray(all) ? all : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+// An error's text can carry the address it asked, with the key in it.
+function plainProblem(error) {
+  var text = error instanceof NewznabError ? error.description : String((error && error.message) || error);
+  return text.replace(/https?:\/\/\S+/gi, '…').replace(/(apikey=)[^&\s]+/gi, '$1…').replace(/\s+/g, ' ').trim().slice(0, 90);
+}
+
+// One search request: `result` from parseSearch, or the error. Never breaks the search.
+function countRequest(indexer, started, result, error) {
+  if (!readSettings(typeof SCRAPER_SETTINGS === 'object' ? SCRAPER_SETTINGS : {}).stats) return;
+  try {
+    var now = Date.now();
+    var today = dayKey(now);
+    var oldest = dayKey(now - (STATS_DAYS - 1) * DAY);
+    var all = readStats();
+    // An indexer without a request for that long is gone from the settings, or from use.
+    Object.keys(all).forEach(function (id) {
+      var kept = {};
+      Object.keys((all[id] && all[id].days) || {}).forEach(function (day) { if (day >= oldest) kept[day] = all[id].days[day]; });
+      if (Object.keys(kept).length) all[id].days = kept; else delete all[id];
+    });
+    var id = cacheId(indexer);
+    var entry = all[id] || (all[id] = { days: {} });
+    var day = entry.days[today] || (entry.days[today] = [0, 0, 0, 0, 0, 0]);
+    var found = result ? result.items.length : 0;
+    day[0]++;
+    day[error ? 3 : found ? 1 : 2]++;
+    day[4] += found;
+    day[5] += now - started;
+    if (error) entry.problem = { at: now, text: plainProblem(error) };
+    var limits = result && result.limits;
+    if (limits && limits.apiMax > 0 && limits.apiCurrent !== null) entry.limit = { day: today, used: limits.apiCurrent, max: limits.apiMax };
+    localStorage.setItem('stats', JSON.stringify(all));
+  } catch (e) { /* statistics are extra */ }
+}
+
+function sumDays(days, from) {
+  var sum = [0, 0, 0, 0, 0, 0];
+  Object.keys(days || {}).forEach(function (day) {
+    if (day >= from) days[day].forEach(function (n, i) { sum[i] += n; });
+  });
+  return sum;
+}
+
+function statsLine(label, sum) {
+  if (!sum[0]) return label + ': no requests';
+  var parts = [sum[0] + (sum[0] === 1 ? ' request' : ' requests'), sum[1] + ' with results'];
+  if (sum[2]) parts.push(sum[2] + ' empty');
+  if (sum[3]) parts.push(sum[3] + ' failed');
+  parts.push(sum[4] + (sum[4] === 1 ? ' release' : ' releases'), Math.round(sum[5] / sum[0]) + ' ms on average');
+  return label + ': ' + parts.join(' · ');
+}
+
+var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function shortTime(time) {
+  var d = new Date(time);
+  return d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+}
+
+// The rows at the top of the settings, one for each indexer with a key.
+function statsFields(settings) {
+  if (!settings.stats || !settings.indexers.length) return [];
+  var all = readStats();
+  var now = Date.now();
+  return settings.indexers.map(function (indexer) {
+    var entry = all[cacheId(indexer)];
+    var lines = [];
+    if (!entry) {
+      lines.push('No searches yet');
+    } else {
+      var today = dayKey(now);
+      lines.push(statsLine('Today', sumDays(entry.days, today)));
+      lines.push(statsLine('Last ' + STATS_DAYS + ' days', sumDays(entry.days, dayKey(now - (STATS_DAYS - 1) * DAY))));
+      if (entry.limit && entry.limit.day === today) lines.push('Daily limit, as the indexer reports it: ' + entry.limit.used + ' of ' + entry.limit.max + ' used');
+      if (entry.problem) lines.push('Last problem: ' + entry.problem.text + ' (' + shortTime(entry.problem.at) + ')');
+    }
+    var block = blockedUntil(indexer);
+    if (block) lines.push((block.rate ? 'Too many requests, paused until ' : 'Daily limit used up, skipped until ') + shortTime(block.until));
+    return {
+      type: 'info',
+      label: indexer.name + ' — statistics',
+      description: lines.join('\n'),
+      // The same as numbers, for Nuvio's Statistics window. Other apps show the text.
+      stats: statsNumbers(indexer, entry, block, now)
+    };
+  });
+}
+
+// How an indexer does now: by its limits, then by its last day with requests.
+function statsState(entry, limit, block) {
+  if (block) return ['warning', 'Paused until ' + shortTime(block.until)];
+  var days = Object.keys((entry && entry.days) || {}).sort();
+  if (!days.length) return ['idle', 'No searches yet'];
+  var last = entry.days[days[days.length - 1]];
+  if (last[3] >= last[0]) return ['error', 'Failing'];
+  if (limit && limit.used >= limit.max * 0.9) return ['warning', 'Limit almost used'];
+  // One timeout among many is nothing to worry about.
+  if (last[3] * 5 >= last[0]) return ['warning', 'Some failed'];
+  return ['ok', 'Working'];
+}
+
+function statsNumbers(indexer, entry, block, now) {
+  var oldest = dayKey(now - (STATS_DAYS - 1) * DAY);
+  var limit = entry && entry.limit && entry.limit.day === dayKey(now) ? { used: entry.limit.used, max: entry.limit.max } : null;
+  var state = statsState(entry, limit, block);
+  return {
+    name: indexer.name,
+    state: state[0],
+    stateText: state[1],
+    days: Object.keys((entry && entry.days) || {}).filter(function (day) { return day >= oldest; }).sort().map(function (day) {
+      var n = entry.days[day];
+      return { day: day, ok: n[1], empty: n[2], failed: n[3], items: n[4], ms: n[5] };
+    }),
+    limit: limit,
+    problem: entry && entry.problem ? entry.problem.text + ' (' + shortTime(entry.problem.at) + ')' : null
+  };
 }
 
 function nextUtcMidnight() {
@@ -510,11 +656,14 @@ async function searchPages(indexer, kind, query, maxPages) {
     var t = kind === 'search' ? 'search' : kind === 'movie' ? 'movie' : 'tvsearch';
     var params = Object.assign({ t: t, apikey: indexer.key, extended: 1, limit: limit, offset: page * limit }, query);
     var r;
+    var asked = Date.now();
     try {
       r = parseSearch(await request(indexer, params));
     } catch (e) {
+      countRequest(indexer, asked, null, e);
       noteError(indexer, e);
     }
+    countRequest(indexer, asked, r, null);
     // This request used the last allowed one of the day: don't spend another on an error.
     if (r.limits && r.limits.apiMax > 0 && r.limits.apiCurrent !== null && r.limits.apiCurrent >= r.limits.apiMax) {
       blockUntilMidnight(indexer);
@@ -1352,6 +1501,7 @@ async function getStreams(tmdbId, mediaType, season, episode, context) {
     console.warn('Usenet Direct: no indexer key set — open the provider settings.');
     return [];
   }
+  if (!settings.stats) localStorage.removeItem('stats');
   var isSeries = mediaType === 'tv' || mediaType === 'series';
   var imdb = (context && context.imdbId) || (/^tt\d+$/i.test(String(tmdbId)) ? String(tmdbId) : null);
   var anime = !imdb && (animeId(context && context.videoId) || animeId(tmdbId));

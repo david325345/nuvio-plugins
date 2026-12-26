@@ -8,7 +8,7 @@
       "id": "usenet-direct",
       "name": "Usenet Direct",
       "description": "Newznab indexers, NZBHydra2 and Prowlarr: season packs, anime, title search → Nuvio Usenet",
-      "version": "1.6.0",
+      "version": "1.7.0",
       "logo": "https://raw.githubusercontent.com/david325345/nuvio-plugins/main/usenet-direct-logo.png",
       "filename": "usenet-direct.js",
       "supportedTypes": [
