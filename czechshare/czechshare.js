@@ -1,5 +1,5 @@
-// CzechShare 1.1.15 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.29.0 (bf212ec, parser 0b9ade8c928c).
+// CzechShare 1.1.16 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/czechshare/src + jádro addonu github.com/david325345/webshare-stremio-docker 8.30.0 (a47ca76, parser 043c4429a2ca).
 "use strict";
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res) => function __init() {
@@ -764,7 +764,8 @@ var require_matcher = __commonJS({
         const nc = nt.join("");
         if (nc.length < 4) continue;
         const same = compact === nc;
-        const near = !same && nc.length >= 9 && compact.slice(0, 3) === nc.slice(0, 3) && digits(compact) === digits(nc) && levOne(compact, nc);
+        const lastOnly = nt.length === 1 && compact.length === nc.length && compact.slice(0, -1) === nc.slice(0, -1) && !/^[iy]{2}$/.test(compact.slice(-1) + nc.slice(-1));
+        const near = !same && !lastOnly && nc.length >= 9 && compact.slice(0, 3) === nc.slice(0, 3) && digits(compact) === digits(nc) && levOne(compact, nc);
         const ck = (t) => t.replace(/c/g, "k").replace(/w/g, "v");
         const swap = !same && !near && nc.length >= 5 && compact.length === nc.length && compact !== nc && ck(compact) === ck(nc) && levOne(compact, nc);
         const lv = (t) => t.replace(/ou/g, "o").replace(/uu/g, "u").replace(/oo/g, "o");
@@ -2651,6 +2652,8 @@ ${cfg.fs_password}`);
         }
         if (ys.length && ys.every((y) => y < plan.year - 1)) return { ok: false, reason: `rok nesedí (${ys.join(",")})` };
         const sn = plan.isAnime || f._own ? { others: [] } : sameNameOf(plan);
+        const lo = sn.others.length ? longerOtherName(f, plan, sn) : null;
+        if (lo) return { ok: false, reason: `jiný seriál (${lo.name}${lo.y ? " " + lo.y : ""})` };
         const snv = sn.others.length ? sameNameVerdict(f, plan, sn, ys) : null;
         if (snv) {
           if (!ownNameMatch(f, plan, sn)) return snv;
@@ -2659,6 +2662,33 @@ ${cfg.fs_password}`);
         }
       }
       return judgeNames(f, plan, anyTitle);
+    }
+    function longerOtherName(f, plan, sn) {
+      const ft = M.tokens(M.stripLeadingGroups(f.name));
+      const mk = ft.findIndex((t) => /^s\d{1,2}(?:e\d{1,4})?$/.test(t) || /^\d{1,2}x\d{1,4}$/.test(t));
+      if (mk < 1) return null;
+      const head = ft.slice(0, mk), joined = [];
+      let run = "";
+      for (const t of head) {
+        if (/^[a-z]$/.test(t)) {
+          run += t;
+          continue;
+        }
+        if (run) {
+          joined.push(run);
+          run = "";
+        }
+        joined.push(t);
+      }
+      if (run) joined.push(run);
+      const have = /* @__PURE__ */ new Set([...head, ...joined]);
+      const ours = plan.names.filter((n) => !n.short).map((n) => M.tokens(n.text)).filter((t) => t.length);
+      for (const o of sn.others) for (const s of o.n || []) {
+        const st2 = String(s).split(" ").filter(Boolean);
+        if (!ours.some((nt) => st2.length > nt.length && nt.every((t) => st2.includes(t)))) continue;
+        if (st2.every((t) => have.has(t))) return { name: s, y: o.y };
+      }
+      return null;
     }
     function sameNameVerdict(f, plan, sn, ys) {
       {
@@ -2986,6 +3016,17 @@ ${cfg.fs_password}`);
           const r = bad.get(it.f.ident), len = lenOf(it);
           if (!r || !len || !/^délka nesedí/.test(r) || len / 60 > plan.runtime * 1.45) continue;
           if (ext.some((e) => Math.abs(len - e) <= e * 5e-3)) bad.delete(it.f.ident);
+        }
+      }
+      if (plan.type === "movie" && plan.runtime && plan.year && bad.size) {
+        const withLen = items.filter(lenOf);
+        if (withLen.length >= 5 && withLen.every((it) => bad.has(it.f.ident))) {
+          const med = median(withLen.map(lenOf));
+          const cl = withLen.filter((it) => near(lenOf(it), med, 0.03) && /^délka nesedí/.test(bad.get(it.f.ident)));
+          const ratio = med / 60 / plan.runtime;
+          if (cl.length >= 5 && ratio >= 1 / 1.3 && ratio <= 1.3 && cl.filter((it) => M.fileYears(it.f.name).includes(plan.year)).length >= 5) {
+            for (const it of cl) bad.delete(it.f.ident);
+          }
         }
       }
       if (plan.type === "series" && plan.epRuntime && bad.size) {
@@ -4054,6 +4095,7 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
       animeIdParts,
       seasonBaseNames,
       seasonSuffix,
+      longerOtherName,
       sequelAliases,
       SEQUEL_ALIAS,
       collPrefixRest,
@@ -4133,8 +4175,8 @@ ${q.cam ? "CAM" : q.resolution || "SD"}`,
 // czechshare/src/plugin.js
 init_timers();
 var E = require_engine();
-var VERSION = "1.1.15";
-var ENGINE_VERSION = true ? "8.29.0" : "dev";
+var VERSION = "1.1.16";
+var ENGINE_VERSION = true ? "8.30.0" : "dev";
 var ASSETS = "https://raw.githubusercontent.com/david325345/webshare-stremio-docker/main/public";
 var ARCHIVE_URL = "https://webshare-stremio.freeddns.org/api/archive";
 function onSettings() {
