@@ -1,5 +1,5 @@
-// SKTorrent 1.0.6 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
-// Zdroj: github.com/david325345/nuvio-plugins/tree/main/sktorrent/src + kód addonu github.com/david325345/sktorrent-realdebrid-docker 3.10.6 (98c4559).
+// SKTorrent 1.0.7 – plugin pro Nuvio na Apple TV. SESTAVENO, needitovat ručně.
+// Zdroj: github.com/david325345/nuvio-plugins/tree/main/sktorrent/src + kód addonu github.com/david325345/sktorrent-realdebrid-docker 3.10.7 (6f0980f).
 "use strict";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -1062,10 +1062,21 @@ var require_matching = __commonJS({
       }
       return n;
     }
-    function titleSegment(tname, cat, keepYears, keepParts, leadNums) {
+    var PAREN_SEP = "[^a-z0-9()]*";
+    var parenPattern = (name) => String(name).toLowerCase().split(/([()])|[^a-z0-9()]+/).filter(Boolean).map((t) => t === "(" ? "\\(" : t === ")" ? "\\)" : t.replace(/[.*+?^${}|[\]\\]/g, "\\$&")).join(PAREN_SEP);
+    function maskOwnParens(n, parenNames) {
+      if (!parenNames || !parenNames.length) return n;
+      for (const name of parenNames) {
+        const re = new RegExp(`(^\\s*|[/|]\\s*)(${parenPattern(name)})`, "gi");
+        n = n.replace(re, (m, pre, hit) => pre + hit.replace(/[()]/g, " "));
+      }
+      return n;
+    }
+    var hasInnerParen = (n) => /\([^()]*\)\s*[^\s(]/.test(String(n || ""));
+    function titleSegment(tname, cat, keepYears, keepParts, leadNums, parenNames) {
       let s = String(tname || "").replace(/^\s*stiahni si\s+/i, "").replace(SLASHES, "/").trim();
       if (cat && s.toLowerCase().startsWith(String(cat).toLowerCase())) s = s.slice(cat.length);
-      const n = maskLeadNumbers(removeDiacritics(s), leadNums);
+      const n = maskOwnParens(maskLeadNumbers(removeDiacritics(s), leadNums), parenNames);
       const cuts = [
         n.search(/[\[(={]/),
         n.search(/\bcsfd\b/i),
@@ -1143,6 +1154,7 @@ var require_matching = __commonJS({
       const keepYears = new Set(list.flatMap((n) => n.match(/\b(19|20)\d{2}\b/g) || []));
       const keepParts = partNumbers(names);
       const leadNums = new Set(list.filter((n) => /^\d+(?: \d+)*$/.test(n)));
+      const parenNames = [...new Set((names || []).filter(hasInnerParen).map((n) => removeDiacritics(latinName(String(n)))).filter(Boolean))];
       const targets = new Set(list);
       for (const n of list) {
         const m = n.match(/^(the|a|an) (.+)$/);
@@ -1174,7 +1186,7 @@ var require_matching = __commonJS({
       };
       return (tname, cat, { whole = false } = {}) => {
         if (!targets.size) return true;
-        const seg = titleSegment(tname, cat, keepYears, keepParts, leadNums);
+        const seg = titleSegment(tname, cat, keepYears, keepParts, leadNums, parenNames);
         const parts = seg.split(/(?<!\d)\/|\/(?!\d)|\|/);
         if (parts.some((part) => fits(part.replace(/\s[-–—]\s/g, " ")))) return true;
         if (fy && new RegExp(`\\b${fy}\\b`).test(tname) && parts.some(fitsFilmVariant)) return true;
@@ -1185,6 +1197,14 @@ var require_matching = __commonJS({
         }
         return false;
       };
+    }
+    function isCutTitle(title, names) {
+      const t = removeDiacritics(String(title || "")).toLowerCase().trim();
+      if (!t) return false;
+      return (names || []).some((n) => {
+        const m = removeDiacritics(String(n || "")).toLowerCase();
+        return m.startsWith(t) && /^\s*\([^()]*\)\s*[^\s(]/.test(m.slice(t.length));
+      });
     }
     function makeBaseTitleMatcher(names) {
       const base = (names || []).filter(Boolean).map((n) => String(n).replace(/(^|\s)\d{1,2}(?=\s|$)/g, " ").trim()).filter((n) => normTitle(latinName(n)));
@@ -1432,7 +1452,7 @@ var require_matching = __commonJS({
       if (sel.season !== void 0) return `e${sel.season}-${sel.episode}`;
       return "main";
     }
-    module2.exports = { bareEpisodes, makeNoSeasonYearCheck, makeForeignPartCheck, partNumbers, isMakingOf, lastKnownSeasonYear, dashShortNames, makeForeignTitleCheck, makeYearMatch, seasonSet, makeSeriesYearCheck, makeSeasonYearCheck, absoluteRange, episodeFilters, makeTitleMatcher, makeStrictTitleMatcher, makeBaseTitleMatcher, normTitle, titleSegment, latinName, buildSearchNames, filterYear, isMoviePack, pickEpisodeFile, pickMovieFile, pickBySel, selKey, seasonMarkers, pad };
+    module2.exports = { bareEpisodes, makeNoSeasonYearCheck, makeForeignPartCheck, partNumbers, isMakingOf, lastKnownSeasonYear, dashShortNames, makeForeignTitleCheck, makeYearMatch, seasonSet, makeSeriesYearCheck, makeSeasonYearCheck, absoluteRange, episodeFilters, makeTitleMatcher, makeStrictTitleMatcher, makeBaseTitleMatcher, isCutTitle, normTitle, titleSegment, latinName, buildSearchNames, filterYear, isMoviePack, pickEpisodeFile, pickMovieFile, pickBySel, selKey, seasonMarkers, pad };
   }
 });
 
@@ -1705,7 +1725,8 @@ var require_skt = __commonJS({
     var UA = "Mozilla/5.0";
     var excludedCats = /xXx|Knihy|Časopis|Ostatní|Game hall|Audio.*video|Soft.*app|Externe|Hry na|VR Hry|Hudba|Hudební|Mluven|Soundtrack|Programy|Mobil|Neschválen/i;
     var queryCache = createCache({ ttl: 6 * 3600 * 1e3, max: 5e3 });
-    var FULL_PAGE = 20;
+    var FULL_PAGE = 24;
+    var MIN_MORE = 20;
     var TimedAgent = class extends https.Agent {
       addRequest(req, opts) {
         const t0 = Date.now();
@@ -1872,7 +1893,10 @@ var require_skt = __commonJS({
     }
     function maxPage(html) {
       let max = 0;
-      for (const m of String(html).matchAll(/[?&](?:amp;)?page=(\d+)/g)) max = Math.max(max, parseInt(m[1]));
+      for (const a of String(html).matchAll(/<a\b[^>]*?href\s*=\s*["']([^"']*)["']/gi)) {
+        const m = a[1].match(/[?&](?:amp;)?page=(\d+)/);
+        if (m) max = Math.max(max, parseInt(m[1]));
+      }
       return max;
     }
     function pageLinkText(html, page) {
@@ -1948,7 +1972,7 @@ var require_skt = __commonJS({
           const r = await http.get(SEARCH_URL, { params, headers, signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(HARD_LIMIT_MS)]) });
           const items = parseResults(r.data);
           const mp = maxPage(r.data);
-          const res = { items: [...items], hasMore: items.raw >= FULL_PAGE && mp > page, ms: Date.now() - t0, ...pw };
+          const res = { items: [...items], hasMore: items.raw >= FULL_PAGE || items.raw >= MIN_MORE && mp > page, ms: Date.now() - t0, ...pw };
           res.raw = items.raw;
           res.mp = mp;
           const mpText = pageLinkText(r.data, mp);
@@ -2129,7 +2153,7 @@ var require_search = __commonJS({
     init_timers();
     init_node_globals();
     var { searchSKTPage, isPaused, pauseKind, breakerOpen, getTorrentCsfd, hasDetail, cachedCsfd, filterLikeSKT } = require_skt();
-    var { episodeFilters, makeStrictTitleMatcher, makeBaseTitleMatcher, makeSeriesYearCheck, dashShortNames, makeSeasonYearCheck, makeNoSeasonYearCheck, makeForeignPartCheck, lastKnownSeasonYear, buildSearchNames, filterYear, isMoviePack, latinName, normTitle, titleSegment, partNumbers, isMakingOf } = require_matching();
+    var { episodeFilters, makeStrictTitleMatcher, makeBaseTitleMatcher, isCutTitle, makeSeriesYearCheck, dashShortNames, makeSeasonYearCheck, makeNoSeasonYearCheck, makeForeignPartCheck, lastKnownSeasonYear, buildSearchNames, filterYear, isMoviePack, latinName, normTitle, titleSegment, partNumbers, isMakingOf } = require_matching();
     var { delay } = require_util();
     var SEARCH_BUDGET_MS = +_process.env.SKT_SEARCH_BUDGET_MS || 25e3;
     var ROUND_MIN_MS = Math.round(SEARCH_BUDGET_MS * 0.32);
@@ -2256,14 +2280,15 @@ var require_search = __commonJS({
       let torrents = [], batchTorrents = [], noSeasonTorrents = [];
       const isSeries = type === "series" && season !== void 0 && episode !== void 0;
       const f = isSeries ? episodeFilters(season, episode) : null;
+      const csfdTitle = titles.csfdTitle && !isCutTitle(titles.csfdTitle, [titles.cz, titles.en, titles.sk, titles.original, titles.title, ...titles.alt || []]) ? titles.csfdTitle : null;
       const movieYear = type === "movie" && titles.year ? String(titles.year).replace(/[–-].*$/, "").trim() : "";
-      const yearNames = [titles.en, titles.title, titles.original, titles.cz, titles.sk, titles.csfdTitle];
+      const yearNames = [titles.en, titles.title, titles.original, titles.cz, titles.sk, csfdTitle];
       const addBatch = (list) => {
         for (const t of list) if (!batchTorrents.some((b) => b.hash === t.hash) && !torrents.some((e) => e.hash === t.hash)) batchTorrents.push(t);
       };
       const { en, cz, sk } = buildSearchNames(titles);
       const allNames0 = [titles.en, titles.title, titles.original, titles.cz, titles.sk, ...titles.all || [], ...titles.alt || []];
-      const allNames = [...allNames0, ...dashShortNames([titles.en, titles.cz]), ...titles.csfdTitle ? [titles.csfdTitle] : []];
+      const allNames = [...allNames0, ...dashShortNames([titles.en, titles.cz]), ...csfdTitle ? [csfdTitle] : []];
       const strictRaw = makeStrictTitleMatcher(allNames, { colonNeedsYear: type !== "series", filmYear: movieYear || null });
       const csfdOnly = titles.source === "csfd";
       const ourCsfd = titles.csfdId ? Number(titles.csfdId) : null;
@@ -2386,7 +2411,7 @@ var require_search = __commonJS({
       const names = [];
       const primary = new Set([cz[0], en[0], sk[0]].filter(Boolean));
       const usable = (n) => primary.has(n) || strict(n, "") || type !== "series" && strictBase(n, "");
-      const csfdQ = !csfdOnly && titles.csfdTitle ? buildSearchNames({ cz: titles.csfdTitle }).cz[0] : null;
+      const csfdQ = !csfdOnly && csfdTitle ? buildSearchNames({ cz: csfdTitle }).cz[0] : null;
       const order = csfdOnly ? [cz[0] || en[0], sk[0], en[0], ...cz.slice(1), ...en.slice(1)] : [cz[0], en[0], csfdQ, ...cz.slice(1), ...en.slice(1), ...sk];
       const seenNorm = /* @__PURE__ */ new Set();
       for (const n of order) {
@@ -3482,8 +3507,8 @@ var { activeProviders, rdVerify, tbVerify } = require_debrid();
 var { sktLogin } = require_skt();
 var archive = require_archive();
 var { sha256hex } = require_hash();
-var VERSION = "1.0.6";
-var ADDON_VERSION = true ? "3.10.6" : "dev";
+var VERSION = "1.0.7";
+var ADDON_VERSION = true ? "3.10.7" : "dev";
 var ARCHIVE_URL = true ? "" : "";
 var PUBLIC = "https://raw.githubusercontent.com/david325345/sktorrent-realdebrid-docker/main/public/";
 function onSettings() {
